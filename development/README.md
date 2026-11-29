@@ -355,6 +355,11 @@ python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<vm-ip> --provider gce --dep
 
 Both ports are closed while the GPU machine is stopped or preempted; autossh reconnects when it is back.
 
+**OpenCode (local) on the gateway.** With the `ssh -L 4000:127.0.0.1:4000 ...` forward running,
+`python3 workspace/scripts/configure_opencode.py` adds the private model to `~/.config/opencode/opencode.json`
+(OpenAI-compatible provider `litellm`, 65536 context / 8192 output, default model) with the key in a mode-0600 file;
+`--check` verifies the models and one tool call through the gateway. Then just run `opencode`.
+
 **Harness login (passwordless).** Open `http://127.0.0.1:3080/` (on personal-host, or through
 `ssh -N -L 3080:127.0.0.1:3080 ubuntu@<vm-ip>`) and you land in the UI; `/login` is an alias. The only gate is SSH:
 the port exists only on loopback (the GPU VM and, through the reverse tunnel, personal-host). Behind it: dsh mints a

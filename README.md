@@ -117,6 +117,11 @@ Manages the local `~/workspace` directory hierarchy based on a tracked inventory
   # Validate a specific category folder (e.g., ~/workspace/personal)
   python3 workspace/scripts/validate_repos_pushed.py personal
   ```
+- **Configure OpenCode ([`configure_opencode.py`](./workspace/scripts/configure_opencode.py))**: Points the local OpenCode at the GPU dev machine's private LiteLLM gateway (reached through `ssh -L 4000:127.0.0.1:4000` to personal-host): merges one OpenAI-compatible provider with the model's real limits into `~/.config/opencode/opencode.json`, makes it the default model, and keeps the key out of the config (a mode-0600 key file referenced as `{file:...}`, copied from `development/.env`).
+  ```bash
+  python3 workspace/scripts/configure_opencode.py --dry-run
+  python3 workspace/scripts/configure_opencode.py --check   # also verifies models + one tool call through the gateway
+  ```
 - **Scan Repository Secrets & Pre-Commit Guard ([`scan_repo_secrets.py`](./workspace/scripts/scan_repo_secrets.py))**: Scans tracked files, staged index changes, and full Git commit history for leaked keys, cloud credentials, API tokens, and unignored secret files, and idempotently installs a local Git `pre-commit` hook.
   ```bash
   # Audit tracked files and full Git commit history

@@ -59,6 +59,7 @@ jobs:
         python3 workspace/scripts/restore_workspace_envs.py --bitwarden --dry-run
         python3 workspace/scripts/enroll_taiga_projects.py --dry-run
         python3 workspace/scripts/taiga_cli.py projects create --name ci-test --dry-run
+        python3 workspace/scripts/configure_opencode.py --key-source env --dotenv /nonexistent --config "$RUNNER_TEMP/opencode.json" --dry-run
 
     - name: Verify cloud and workspace scripts dry-run
       run: |

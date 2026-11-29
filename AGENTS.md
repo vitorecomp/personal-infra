@@ -100,6 +100,7 @@ personal-infra/
         ├── backup_workspace_envs.py        # Backs up ~/workspace .env files to gitignored mode-0600 zip and/or Bitwarden
         ├── restore_workspace_envs.py       # Safely restores ~/workspace .env files from zip or Bitwarden (mode 0600)
         ├── enroll_taiga_projects.py        # Idempotently enrolls GitHub repos from repo_stats.json as Taiga projects
+        ├── configure_opencode.py           # Points local OpenCode at the GPU machine's LiteLLM gateway (via ssh -L :4000; key in a 0600 file)
         └── taiga_cli.py                    # Wrapper CLI delegating to .agents/skills/taiga/scripts/taiga_cli.py
 ```
 
@@ -192,6 +193,10 @@ python3 workspace/scripts/scan_repo_secrets.py --install-hook
 # Preview or enroll GitHub repositories from repo_stats.json as projects on Taiga
 python3 workspace/scripts/enroll_taiga_projects.py --dry-run
 TAIGA_ADMIN_PASSWORD=<password> python3 workspace/scripts/enroll_taiga_projects.py personal
+
+# Point local OpenCode at the private LiteLLM gateway of the GPU dev machine (needs the ssh -L forward for --check)
+python3 workspace/scripts/configure_opencode.py --dry-run
+python3 workspace/scripts/configure_opencode.py --check
 
 # Manage Taiga projects, sprints, user stories, tasks, issues, epics, and wiki pages via CLI
 python3 workspace/scripts/taiga_cli.py projects list
