@@ -23,8 +23,9 @@ locals {
 
   effective_runner_name = trimspace(var.runner_name) != "" ? trimspace(var.runner_name) : "${var.name_prefix}-runner"
 
-  # MIG autohealing needs the probe reachable from Google's health checkers, i.e. firewall rules managed here.
-  autohealing_enabled = var.enable_autohealing && var.enable_ingress_firewalls
+  # Autohealing brings its own narrow firewall rule (probe port from Google's health checkers only), so it works
+  # whether or not the broad ingress rules are managed here (enable_ingress_firewalls; off with USE_DEFAULT_VPC setups).
+  autohealing_enabled = var.enable_autohealing
   # gpu-health: always healthy for the first 30 min of a boot (driver install + reboot happen before the runner starts);
   # after that, healthy only while the GitHub Actions runner service is active.
   health_boot_grace_sec = 1800
@@ -64,8 +65,9 @@ echo "=== [gpu-mig-bootstrap] Starting at $(date -Is) ==="
 #    runner service is active. It checks the runner only, never the containers: a stack/model that fails to start is a
 #    config problem (deploy_gpu_stack.sh reports it), and recreating the VM for it would only loop.
 #    Installed first and enabled, so a boot that hangs before the runner starts (or a VM that stops answering, or a
-#    runner that dies) gets the VM recreated.
-if [ "${local.autohealing_enabled}" = "true" ]; then
+#    runner that dies) gets the VM recreated. Always installed (harmless without a health check), so turning
+#    autohealing on or off never changes the instance template.
+{
   cat <<'HEALTHEOF' > /usr/local/bin/gpu-health
 #!/usr/bin/env python3
 """GCE MIG autohealing probe for the GPU VM (personal-infra, development/infra/gcp/main.tf)."""
@@ -143,9 +145,7 @@ HEALTHUNIT
   systemctl daemon-reload
   systemctl enable gpu-health.service >/dev/null 2>&1 || true
   systemctl restart gpu-health.service || echo "[warn] Failed to start gpu-health.service."
-else
-  systemctl disable --now gpu-health.service >/dev/null 2>&1 || true
-fi
+}
 
 # 1. Wait for, format once (if unformatted), and mount the ephemeral Hyperdisk data volume at /mnt/data.
 DATA_DISK="/dev/disk/by-id/google-data"
