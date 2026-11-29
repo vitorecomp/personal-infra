@@ -1,3 +1,7 @@
+# Home-level dsh patch ($DSH_HOME/cordis.patch.yml, written by entrypoint.sh): applies to every profile (web,
+# headless) after the profile's own patch. It declares the private LiteLLM gateway as the `litellm` route of
+# @deepseek-ai/dsh-llm-pi-ai and makes it the default model, so new chats never fall back to the built-in
+# `deepseek-official` route (DeepSeek's public API, MISSING_CREDENTIAL without DEEPSEEK_API_KEY).
 - id: llm-pi-ai
   config:
     providers:
@@ -7,7 +11,14 @@
         api: openai-completions
         baseURL: __LITELLM_BASE_URL__
         models:
+          # A hand-declared model has no catalog limits: without them dsh asks for 128000 output tokens and vLLM
+          # (--max-model-len=65536 in compose.yml) rejects the request.
           - id: deepseek-v4.1-flash
-            name: DeepSeek V4.1 Flash (Full Unquantized / CPU Offload)
-          - id: deepseek-ai/DeepSeek-V4.1-Flash
-            name: deepseek-ai/DeepSeek-V4.1-Flash
+            name: DeepSeek V4.1 Flash (private, full unquantized)
+            contextWindow: 65536
+            maxTokens: 8192
+            input: [text]
+- id: agent-default-model
+  config:
+    provider: litellm
+    model: deepseek-v4.1-flash

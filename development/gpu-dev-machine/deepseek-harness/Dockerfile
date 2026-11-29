@@ -8,7 +8,7 @@ RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
       bash ca-certificates curl git python3 ripgrep && \
     rm -rf /var/lib/apt/lists/* && \
-    npm install -g "@deepseek-ai/dsh@0.2.2-rc.1" "dsh-gateway-provider@1.1.5" && \
+    npm install -g "@deepseek-ai/dsh@0.2.2-rc.1" && \
     npm cache clean --force && \
     install -d -m 0755 -o node -g node /dsh-home /workspace
 

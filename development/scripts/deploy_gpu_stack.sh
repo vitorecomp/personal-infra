@@ -706,6 +706,25 @@ if [[ -n "$(not_running_list)" || "$(config_hashes | wc -l)" -ne 1 ]]; then
   compose_up
 fi
 
+# podman-compose 1.0.6 recreates containers only when compose.yml (its config hash) changes: a rebuilt local image
+# (a Dockerfile, entrypoint or baked-in config change) would keep running the old container. Recreate exactly those,
+# with their dependents (podman refuses to remove a container others --require); pulled images (vLLM) are pinned.
+stale=()
+for name in "${expected[@]}"; do
+  img="$(sudo podman inspect -f '{{.ImageName}}' "$name" 2>/dev/null)" || continue
+  [[ "$img" == localhost/* ]] || continue
+  [[ "$(sudo podman inspect -f '{{.Image}}' "$name" 2>/dev/null)" == "$(sudo podman image inspect -f '{{.Id}}' "$img" 2>/dev/null)" ]] \
+    || stale+=("$name")
+done
+if (( ${#stale[@]} )); then
+  echo "[deploy] Rebuilt image(s) for: ${stale[*]}; recreating them and their dependents..."
+  for name in "${stale[@]}"; do
+    sudo timeout 120 podman stop -t 30 "$name" >/dev/null 2>&1 || true
+    sudo podman rm -f --depend "$name" >/dev/null 2>&1 || true
+  done
+  compose_up
+fi
+
 if [[ -x /usr/local/bin/gpu-gcs-sync ]]; then
   echo "[deploy] Persisting freshly deployed stack config to regional GCS cache bucket (gpu-gcs-sync --fast)..."
   # gcloud prints every gs://<bucket> path and the bucket name embeds the GCP project ID, which must not reach the
@@ -904,6 +923,20 @@ if [[ -n "$harness_password" ]]; then
   echo "[ok] deepseek-harness answers on :3080 (HTTP ${harness_code}); /login asks for the password and hands out the current launch token."
 else
   echo "[ok] deepseek-harness answers on :3080 (HTTP ${harness_code}); set HARNESS_PASSWORD to enable /login, or use the 'dsh web:' URL from its log."
+fi
+
+# The harness can serve its UI while its chats fail (seen: the default model was the built-in `deepseek-official`
+# route, MISSING_CREDENTIAL). Ask one question through dsh's own model path (dsh -> LiteLLM -> vLLM), in a throwaway
+# DSH_HOME so no session lands in the user's history; it uses the same home-level patch as the UI.
+if [[ "${WAIT_FOR_MODEL,,}" =~ ^(1|true|yes|on)$ ]]; then
+  dsh_out="$(sudo timeout 900 podman exec deepseek-harness bash -c 'export DSH_HOME="$(mktemp -d)"; cp /dsh-home/cordis.patch.yml "$DSH_HOME/"; cd "$DSH_HOME" && dsh --profile headless "What is 12 times 12? Answer with just the number."' 2>&1 | tail -n 3)"
+  if grep -q '144' <<<"$dsh_out"; then
+    echo "[ok] DeepSeek Harness answers through its default model (dsh -> LiteLLM -> vLLM)."
+  else
+    echo "[error] DeepSeek Harness could not answer through its default model; last output (tokens redacted):" >&2
+    sed -E 's#[A-Za-z0-9_+/=-]{24,}#<redacted>#g' <<<"$dsh_out" | cut -c1-300 >&2
+    exit 1
+  fi
 fi
 DEPLOY_EOF
 } | run_target_bash
