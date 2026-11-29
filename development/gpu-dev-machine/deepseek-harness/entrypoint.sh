@@ -17,10 +17,11 @@ sed "s|__LITELLM_BASE_URL__|${LITELLM_BASE_URL}|g" \
 # `dsh web` binds loopback only (127.0.0.1:3081). Caddy fronts it on 0.0.0.0:3080 inside the container namespace
 # (the host publishes 127.0.0.1:3080, the reverse tunnel reaches deepseek-harness:3080) and proxies HTTP + WebSocket.
 #
-# Login: dsh mints a random launch token per process, accepted once on `GET /?token=...`, which sets a signed cookie
-# valid for 30 days (its signing secret persists in $DSH_HOME/.credentials.yaml, so restarts keep sessions). With
-# HARNESS_PASSWORD set, `/login` asks for that password (HTTP basic auth, user HARNESS_USER) and redirects to the
-# current tokenized URL, so nobody has to read the token from this container's log.
+# Login, passwordless: dsh mints a random launch token per process, accepted on `GET /?token=...`, which sets a signed
+# cookie valid for 30 days (its signing secret persists in $DSH_HOME/.credentials.yaml, so restarts keep sessions).
+# Caddy hands that token out itself: opening `/` without a session (dsh answers 401) redirects to the tokenized URL,
+# and `/login` is an alias. The only gate is reaching this port at all: 127.0.0.1 on the GPU VM and, through the
+# reverse tunnel, 127.0.0.1:3080 on personal-host, i.e. SSH access.
 INTERNAL_PORT="${DSH_INTERNAL_PORT:-3081}"
 PUBLIC_PORT="${DSH_PORT:-3080}"
 DSH_LOG="$(mktemp /tmp/dsh-web.XXXXXX.log)"
@@ -43,22 +44,6 @@ for _ in $(seq 1 600); do
 done
 [[ -n "${token}" ]] || { echo "[harness] no launch token from dsh web after 10 min." >&2; exit 1; }
 
-if [[ -n "${HARNESS_PASSWORD:-}" ]]; then
-  # The password never appears in argv: caddy reads it (twice) from stdin.
-  hash="$(printf '%s\n%s\n' "${HARNESS_PASSWORD}" "${HARNESS_PASSWORD}" | caddy hash-password 2>/dev/null | tail -n1)"
-  [[ "${hash}" == \$2* ]] || { echo "[harness] could not hash HARNESS_PASSWORD." >&2; exit 1; }
-  login_block="route /login {
-		basic_auth {
-			${HARNESS_USER:-admin} ${hash}
-		}
-		redir * /?token=${token} 302
-	}"
-  echo "[harness] /login enabled (basic auth user '${HARNESS_USER:-admin}')."
-else
-  login_block='respond /login "Set HARNESS_PASSWORD to enable /login." 404'
-  echo "[harness] HARNESS_PASSWORD not set: /login disabled; log in with the 'dsh web:' URL above (port 3080)." >&2
-fi
-
 CADDYFILE="$(mktemp /tmp/Caddyfile.XXXXXX)"
 cat > "${CADDYFILE}" <<EOF
 {
@@ -67,8 +52,20 @@ cat > "${CADDYFILE}" <<EOF
 	persist_config off
 }
 :${PUBLIC_PORT} {
-	${login_block}
-	reverse_proxy 127.0.0.1:${INTERNAL_PORT}
+	route {
+		redir /login /?token=${token} 302
+		@entry {
+			path /
+			not query token=*
+		}
+		reverse_proxy @entry 127.0.0.1:${INTERNAL_PORT} {
+			@no_session status 401
+			handle_response @no_session {
+				redir * /?token=${token} 302
+			}
+		}
+		reverse_proxy 127.0.0.1:${INTERNAL_PORT}
+	}
 }
 EOF
 chmod 0600 "${CADDYFILE}"

@@ -116,9 +116,6 @@ services:
       LITELLM_API_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
       OPENAI_BASE_URL: http://litellm:4000/v1
       OPENAI_API_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
-      # Password for http://127.0.0.1:3080/login (basic auth), which redirects to dsh's current launch-token URL.
-      HARNESS_USER: ${HARNESS_USER:-admin}
-      HARNESS_PASSWORD: ${HARNESS_PASSWORD:-}
     volumes:
       - ${HARNESS_DATA_DIR:-/mnt/data/deepseek-harness/dsh-home}:/dsh-home
       - ${HARNESS_WORKSPACE_DIR:-/mnt/data/deepseek-harness/workspace}:/workspace

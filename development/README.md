@@ -15,7 +15,7 @@ development/
 │   ├── .env.example                  # Runtime .env template written on the GPU VM (mode 0600) by deploy_gpu_stack.sh
 │   ├── compose.yml → vllm-server     # vLLM OpenAI server (image only) serving full unquantized DeepSeek-V4.1-Flash
 │   ├── litellm/                      # LiteLLM OpenAI-compatible proxy (:4000) backed by vllm-server (:8000)
-│   ├── deepseek-harness/             # DeepSeek Harness web UI (:3080 Caddy front with password /login -> 127.0.0.1:3081) pointed at LiteLLM
+│   ├── deepseek-harness/             # DeepSeek Harness web UI (:3080 Caddy front, passwordless -> 127.0.0.1:3081), default model = private LiteLLM route
 │   ├── reverse-tunnel/               # Optional autossh reverse-SSH tunnel containers for LiteLLM & DeepSeek Harness
 │   └── log-shipper/                  # Streams the VM journal to personal-host:/var/log/gpu-dev (append-only user, rotated there)
 ├── infra/
@@ -133,7 +133,6 @@ All supported keys in `development/.env`:
 | **`SSH_PROXY_CIDRS`** | `35.235.240.0/20` | GCP VPC firewall (`allow-iap-ssh`) | Proxy CIDR ranges allowed on TCP `22` for optional admin debugging (defaults to GCP IAP). |
 | **`LITELLM_MASTER_KEY`** | `__generate__` | **`gpu` Secret** `LITELLM_MASTER_KEY` | Master Bearer key for `litellm` and `deepseek-harness`. When `__generate__` (or empty), `setup.sh` generates a random `sk-...` key once, **saves it back into `development/.env` (`0600`)**, and uploads it to GitHub Secrets. |
 | **`HF_TOKEN`** | *(empty)* | **`gpu` Secret** `HF_TOKEN` *(if set)* | Optional Hugging Face read token to avoid rate limits pulling `deepseek-ai/DeepSeek-V4.1-Flash`. |
-| **`HARNESS_USER`** / **`HARNESS_PASSWORD`** | `admin` / `__generate__` | **`gpu` Variable** / **Secret** | Login for `http://127.0.0.1:3080/login` (see *Harness login*); the password is generated once, saved back to `development/.env` (`0600`) and uploaded. URL-safe characters only. |
 | **`ENABLE_REVERSE_TUNNELS`** | `false` | **`gpu` Variable** `ENABLE_REVERSE_TUNNELS` | `true` starts `litellm-tunnel` + `deepseek-harness-tunnel`; `false` starts only `vllm-server`, `litellm`, and `deepseek-harness`. |
 | **`TUNNEL_SSH_HOST`** | *(empty)* | **`gpu` Variable** `TUNNEL_SSH_HOST` | Bastion/workstation hostname or IP receiving the reverse SSH tunnels (required when `ENABLE_REVERSE_TUNNELS=true`). |
 | **`TUNNEL_SSH_PORT`** / **`TUNNEL_SSH_USER`** | `22` / *(empty)* | **`gpu` Variables** | SSH port and username on `TUNNEL_SSH_HOST`. |
@@ -238,7 +237,7 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 | :--- | :--- | :--- | :--- |
 | **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (`--tensor-parallel-size=4`, `--cpu-offload-gb=48`, engram CPU offload, `--kv-cache-dtype=fp8`, `--max-model-len=65536`). **All model & offload parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
 | **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. |
-| **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front with the password-protected `/login`; served on container `0.0.0.0:3080` by Caddy), pre-wired to `http://litellm:4000/v1` with `LITELLM_MASTER_KEY`. |
+| **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |
 | **`deepseek-harness-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_HARNESS_PORT` → `deepseek-harness:3080`. |
 | **`log-shipper`** *(with the tunnels)* | Outbound SSH | `/mnt/data/reverse-tunnel/state/logs` (journal cursor) | Streams the VM's journal (startup script, boot hook, runner, every container, kernel) with tokens/keys redacted to `LOG_SSH_USER@LOG_SSH_HOST` (default `gpulog@TUNNEL_SSH_HOST`, same key as the tunnels). On `personal-host` the append-only `gpulog` user writes `/var/log/gpu-dev/gpu-vm.log` (readable by the `adm` group), rotated hourly with a 50 MiB cap and 14 rotations (`bootstrap_vm.py --tunnel-pubkey-file`). Read it with `ssh ubuntu@personal-host tail -f /var/log/gpu-dev/gpu-vm.log`. |
@@ -275,7 +274,6 @@ All items below are populated automatically from `development/.env` when you run
 | **`LITELLM_MASTER_KEY`** | **Yes** | Master Bearer key securing `litellm` and injected into `deepseek-harness` (auto-generated once by `setup.sh` when `LITELLM_MASTER_KEY=__generate__`). |
 | **`TUNNEL_SSH_PRIVATE_KEY`** | When tunnels enabled | OpenSSH private key uploaded from `TUNNEL_SSH_KEY_FILE` in `development/.env`, used by `litellm-tunnel` and `deepseek-harness-tunnel`. |
 | **`HF_TOKEN`** | Optional | Hugging Face read token to avoid rate limits when downloading `deepseek-ai/DeepSeek-V4.1-Flash`. |
-| **`HARNESS_PASSWORD`** | Recommended | Password for the harness `/login` page (basic auth, user `HARNESS_USER`, default `admin`); generated once by `setup.sh` when `__generate__`. |
 | **`GPU_SSH_PRIVATE_KEY`** | Optional (non-GCP) | SSH private key uploaded from `GPU_SSH_KEY_FILE` when `GPU_TARGET_MODE=ssh` targets an external `GPU_SSH_HOST`. |
 | **`TUNNEL_SSH_HOST`**, **`TUNNEL_KNOWN_HOSTS`** (+ `LITELLM_`/`HARNESS_TUNNEL_SSH_HOST`, `GPU_SSH_HOST`, `GPU_SSH_KNOWN_HOSTS`) | When set | Host names/IPs and host keys of personal machines. `setup.sh` stores them as secrets (masked in this public repo's logs) and deletes same-named variables; the workflow falls back to variables. |
 
@@ -357,14 +355,15 @@ python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<vm-ip> --provider gce --dep
 
 Both ports are closed while the GPU machine is stopped or preempted; autossh reconnects when it is back.
 
-**Harness login.** Open `http://127.0.0.1:3080/login` (on personal-host, or through
-`ssh -L 3080:127.0.0.1:3080 ubuntu@<vm-ip>`), enter `HARNESS_USER` / `HARNESS_PASSWORD` from `development/.env`
-(HTTP basic auth), and you land in the UI. Behind it: dsh mints a random launch token per process that sets a signed
-session cookie (30 days; the signing secret persists in `dsh-home/.credentials.yaml`, so restarts keep you logged in).
-A Caddy front in the harness container (replacing socat on :3080) captures the token at startup and `/login` redirects
-to it only after the password; everything else is proxied to dsh, HTTP and WebSocket, still guarded by its cookie.
-`setup.sh` generates `HARNESS_PASSWORD` once (`__generate__`) and syncs it as a `gpu` secret. Without it, `/login` is
-disabled and the `dsh web:` URL in the container log (port 3081 there, use 3080) still works.
+**Harness login (passwordless).** Open `http://127.0.0.1:3080/` (on personal-host, or through
+`ssh -N -L 3080:127.0.0.1:3080 ubuntu@<vm-ip>`) and you land in the UI; `/login` is an alias. The only gate is SSH:
+the port exists only on loopback (the GPU VM and, through the reverse tunnel, personal-host). Behind it: dsh mints a
+random launch token per process that sets a signed session cookie (30 days; the signing secret persists in
+`dsh-home/.credentials.yaml`, so restarts keep you logged in). The Caddy front in the harness container captures the
+token at startup and redirects any visit to `/` without a session to it; everything else is proxied to dsh (HTTP and
+WebSocket), still guarded by its cookie. New chats use the `litellm` route (the private gateway) by default: the
+container writes it as the home-level dsh patch (`dsh-home/cordis.patch.yml`), and every deploy checks one answer
+through it (dsh -> LiteLLM -> vLLM).
 
 ### Update Secrets / Tunnel Settings & Redeploy Stack
 ```bash

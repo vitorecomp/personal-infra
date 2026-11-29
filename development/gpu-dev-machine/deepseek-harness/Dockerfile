@@ -12,7 +12,7 @@ RUN apt-get update -qq && \
     npm cache clean --force && \
     install -d -m 0755 -o node -g node /dsh-home /workspace
 
-# Caddy fronts `dsh web` on :3080 (HTTP + WebSocket) and serves the password-protected /login (see entrypoint.sh).
+# Caddy fronts `dsh web` on :3080 (HTTP + WebSocket) and logs visitors in without a password (see entrypoint.sh).
 # Static Go binary from the official image; same version as the edge proxy in cloud/edge.
 COPY --from=docker.io/library/caddy:2.11.9-alpine /usr/bin/caddy /usr/local/bin/caddy
 COPY cordis.patch.yml.template /etc/deepseek-harness/cordis.patch.yml.template

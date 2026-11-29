@@ -58,7 +58,6 @@ Options:
 Environment Secrets / Variables (supplied by `.github/workflows/deploy-gpu-machine.yml`):
   LITELLM_MASTER_KEY      Required Bearer token securing LiteLLM (:4000) and DeepSeek Harness
   HF_TOKEN                Optional Hugging Face read token for model weight downloads
-  HARNESS_PASSWORD        Password for the harness /login page (basic auth, user HARNESS_USER, default admin)
   ENABLE_REVERSE_TUNNELS  Set true to start litellm-tunnel and deepseek-harness-tunnel (default: false)
   TUNNEL_SSH_HOST/USER    Destination host & user when reverse SSH tunnels are enabled
   TUNNEL_SSH_PRIVATE_KEY  OpenSSH private key content for reverse SSH tunnels
@@ -167,7 +166,7 @@ fi
 
 ENV_KEYS_PRESENT=()
 for key in \
-  LITELLM_MASTER_KEY HF_TOKEN HARNESS_USER HARNESS_PASSWORD \
+  LITELLM_MASTER_KEY HF_TOKEN \
   TUNNEL_SSH_HOST TUNNEL_SSH_PORT TUNNEL_SSH_USER TUNNEL_BIND_ADDRESS \
   REMOTE_LITELLM_PORT REMOTE_HARNESS_PORT \
   LITELLM_TUNNEL_SSH_HOST LITELLM_TUNNEL_SSH_PORT LITELLM_TUNNEL_SSH_USER \
@@ -576,8 +575,6 @@ ENV_B64=""
 if ! $RESUME; then
 ENV_CONTENT="$(cat <<EOF
 LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
-HARNESS_USER=${HARNESS_USER:-admin}
-HARNESS_PASSWORD=${HARNESS_PASSWORD:-}
 HF_TOKEN=${HF_TOKEN:-}
 HF_CACHE_DIR=${DATA_ROOT}/huggingface
 VLLM_CACHE_DIR=${DATA_ROOT}/vllm-cache
@@ -908,22 +905,22 @@ if [[ "$harness_code2" == "000" || "$(sudo podman inspect -f '{{.State.Status}} 
   harness_diag
   exit 1
 fi
-# /login must ask for the password and, with it, redirect to the tokenized URL (never printed: it is a credential).
-harness_password="$(sed -n 's/^HARNESS_PASSWORD=//p' .env | head -n1)"
-if [[ -n "$harness_password" ]]; then
-  harness_user="$(sed -n 's/^HARNESS_USER=//p' .env | head -n1)"
-  no_auth="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:3080/login 2>/dev/null || true)"
-  with_auth="$(printf 'user = "%s:%s"\n' "${harness_user:-admin}" "$harness_password" \
-    | curl -s -K - -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 http://127.0.0.1:3080/login 2>/dev/null || true)"
-  if [[ "$no_auth" != "401" || "${with_auth%% *}" != "302" || "${with_auth#* }" != *"/?token="* ]]; then
-    echo "[error] harness /login check failed: without password HTTP ${no_auth} (want 401), with password HTTP ${with_auth%% *} (want 302 to /?token=...)." >&2
-    harness_diag
-    exit 1
-  fi
-  echo "[ok] deepseek-harness answers on :3080 (HTTP ${harness_code}); /login asks for the password and hands out the current launch token."
-else
-  echo "[ok] deepseek-harness answers on :3080 (HTTP ${harness_code}); set HARNESS_PASSWORD to enable /login, or use the 'dsh web:' URL from its log."
+# Passwordless entry: `/` without a session must redirect to the tokenized URL (never printed: it is a credential),
+# and following it must land on the UI.
+entry="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 http://127.0.0.1:3080/ 2>/dev/null || true)"
+landing="000"
+if [[ "${entry%% *}" == "302" && "${entry#* }" == *"/?token="* ]]; then
+  jar="$(mktemp)"
+  landing="$(curl -s -c "$jar" -b "$jar" -L -o /dev/null -w '%{http_code}' --max-time 20 \
+    "http://127.0.0.1:3080/?token=${entry#*\?token=}" 2>/dev/null || true)"
+  rm -f "$jar"
 fi
+if [[ "$landing" != "200" ]]; then
+  echo "[error] harness entry check failed: / answered HTTP ${entry%% *} (want 302 to /?token=...), the UI HTTP ${landing} (want 200)." >&2
+  harness_diag
+  exit 1
+fi
+echo "[ok] deepseek-harness serves its UI on :3080; opening / logs in without a password (SSH is the only gate)."
 
 # The harness can serve its UI while its chats fail (seen: the default model was the built-in `deepseek-official`
 # route, MISSING_CREDENTIAL). Ask one question through dsh's own model path (dsh -> LiteLLM -> vLLM), in a throwaway
