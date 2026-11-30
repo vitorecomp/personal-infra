@@ -63,9 +63,10 @@ services:
       # cache is not profiled, which returns that VRAM to the KV cache.
       - --language-model-only
       # DSpark speculative decoding: the checkpoint's own draft stages (mtp.*, 7.4 GiB) propose 5 tokens per step and
-      # one target pass verifies them, so a step yields several tokens for about the cost of one. Adaptive verification
-      # (vLLM's recipe default on NVIDIA) verifies only the high-scoring draft slots. Keys checked against v0.34.0.
-      - '--speculative-config={"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":true}'
+      # one target pass verifies them, so a step yields several tokens for about the cost of one. Every block is verified:
+      # adaptive verification (vLLM's recipe default on NVIDIA) fails at startup here ("DeepseekV41IndexerBackend
+      # attention backend does not support" on-device trimming). Keys checked against v0.34.0 SpeculativeConfig.
+      - '--speculative-config={"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
       - --max-model-len=65536
       - --kv-cache-dtype=fp8
       - --max-num-seqs=8
