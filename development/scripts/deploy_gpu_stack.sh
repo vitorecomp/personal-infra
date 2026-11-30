@@ -789,6 +789,14 @@ compose_up
 # removal fails, `podman run` hits "name already in use" and podman-compose falls back to `podman start`, which
 # revives the OLD container (seen: v0.33.0 kept running after the image moved to v0.34.0). Detect a mixed or failed
 # stack and converge from a clean teardown.
+# A few stopped containers (e.g. an image-server Podman can no longer start) are removed and recreated alone first,
+# so one dead auxiliary container does not reload vLLM; a full teardown is the fallback.
+if [[ "$(config_hashes | wc -l)" -eq 1 && -n "$(not_running_list)" ]]; then
+  down="$(not_running_list)"
+  echo "[deploy] Not running: ${down}; recreating only those..."
+  for entry in $down; do sudo podman rm -f "${entry%%=*}" >/dev/null 2>&1 || true; done
+  compose_up
+fi
 if [[ -n "$(not_running_list)" || "$(config_hashes | wc -l)" -ne 1 ]]; then
   echo "[deploy] Stack did not converge (stale or stopped containers); tearing down and starting again..."
   teardown_stack
@@ -1074,6 +1082,18 @@ b = d.get("b64_json") or ""
 print("%d KiB image" % (len(b) * 3 // 4 // 1024) if b else "no image: " + json.dumps(r)[:300])' 2>&1)"
     if [[ "$img_check" == *KiB* ]]; then
       echo "[ok] Image generation through LiteLLM ('image' -> ${eff_image}): ${img_check} after $(( (SECONDS - img_started) / 60 )) min."
+      # A switch to this profile that failed earlier is now running: say so in the switcher instead of "failed".
+      sudo python3 - "${DATA_ROOT}/gpu-profile/status.json" "$eff_profile" <<'PY' || true
+import json, os, sys, time
+path, profile = sys.argv[1:3]
+try:
+    st = json.load(open(path))
+except (OSError, ValueError):
+    sys.exit(0)
+if st.get("state") == "failed" and st.get("profile") == profile:
+    st.update(state="ok", message="running (recovered by a deploy)", finished=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    json.dump(st, open(path + ".tmp", "w")); os.chmod(path + ".tmp", 0o644); os.replace(path + ".tmp", path)
+PY
     else
       echo "[warn] image-server is up but the LiteLLM image check failed: ${img_check}"
     fi

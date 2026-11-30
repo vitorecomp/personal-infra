@@ -135,7 +135,16 @@ apply() {
   # Same vLLM share: only the image model changes. The entrypoint reads $PROFILE_DIR/effective at start.
   echo "$profile" > "$PROFILE_DIR/effective"
   log "Restarting image-server only (vLLM keeps serving)."
-  podman restart --time 30 image-server >/dev/null 2>&1 || podman start image-server >/dev/null 2>&1
+  if ! out="$(podman restart --time 30 image-server 2>&1)"; then
+    log "[warn] podman restart image-server failed: ${out:0:300}"
+    if ! out="$(podman start image-server 2>&1)"; then
+      # Podman can lose track of a container whose conmon was killed: recreate it from compose (its config never
+      # changes with the profile, so the container matches the rest of the stack).
+      log "[warn] podman start image-server failed too (${out:0:200}); recreating the container from compose."
+      podman rm -f image-server >/dev/null 2>&1 || true
+      (cd "$STACK_DIR" && TMPDIR="$DATA_ROOT/containers/tmp" podman-compose -f compose.yml up -d image-server 2>&1 | tail -n 3 | tee -a "$LOG")
+    fi
+  fi
   # Same fingerprint deploy_gpu_stack.sh keeps, so the next pipeline deploy does not restart image-server again.
   (cd "$STACK_DIR" && cat profiles.json image-server/entrypoint.sh image-server/health.sh "$PROFILE_DIR/effective" 2>/dev/null \
     | sha256sum | cut -c1-16) > "$PROFILE_DIR/.image-spec"
