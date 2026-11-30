@@ -10,7 +10,7 @@ services:
   vllm-server:
     # vLLM's own OpenAI-compatible server (the image's ENTRYPOINT is `vllm serve`). DeepSeek-V4.1-Flash needs
     # vLLM >= 0.30 (v0.30.0 release notes) and every released Ray Serve LLM (latest 2.60.1) pins vLLM 0.29,
-    # so the stack does not use Ray. All model, tensor-parallel, CPU-offload and KV-cache settings are the
+    # so the stack does not use Ray. All model, tensor-parallel, memory and KV-cache settings are the
     # arguments under `command:` (flags verified against vLLM v0.34.0's arg_utils.py, cli_args.py and parser registries).
     # v0.34.0 is required on these RTX PRO 6000 (SM120) GPUs: v0.33.0 used 128-token KV blocks for the DeepSeek-V4.1
     # indexer, which trips DeepGEMM's `block_kv == 32 or block_kv == 64` assert during CUDA graph capture (#59203).
@@ -47,9 +47,14 @@ services:
       - --host=0.0.0.0
       - --port=8000
       - --tensor-parallel-size=4
-      - --cpu-offload-gb=48 # weights beyond VRAM live in host RAM
+      # No --cpu-offload-gb: every weight vLLM puts on the GPUs fits in VRAM, and offloaded weights cross PCIe on every
+      # token (48 GiB/GPU offloaded capped decode at ~9.7 tok/s). Measured per GPU with TP 4 (v0.34.0 logs): 79.0 GiB of
+      # weights (30.66 on GPU + 48.34 offloaded), 2.06 GiB non-torch, 2.12 GiB peak activation, 0.26 GiB CUDA graphs =
+      # ~83.4 of 95.06 GiB. Most of the 475 GiB checkpoint never reaches the GPUs: the Engram tables stay in host RAM
+      # (engram cpu_offload below) and the MTP layers are only loaded with speculative decoding.
+      # 0.95 leaves ~6.9 GiB/GPU of KV cache (~0.51 GiB per 65k-token request): enough for --max-num-seqs=8 at full length.
       - '--engram-config={"cpu_offload": true, "use_thp": true}'
-      - --gpu-memory-utilization=0.92
+      - --gpu-memory-utilization=0.95
       - --max-model-len=65536
       - --kv-cache-dtype=fp8
       - --max-num-seqs=8
