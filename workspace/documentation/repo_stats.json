@@ -387,7 +387,7 @@
     "is_template": false
   },
   "kong-api-client": {
-    "last_updated": "2026-11-20T21:35:15Z",
+    "last_updated": "2026-11-25T18:17:32Z",
     "link": "https://github.com/vitorecomp/kong-api-client",
     "ssh_link": "git@github.com:vitorecomp/kong-api-client.git",
     "is_fork": false,
@@ -495,7 +495,7 @@
     "is_template": false
   },
   "nanobanana-harness": {
-    "last_updated": "2026-11-20T21:35:23Z",
+    "last_updated": "2026-11-28T17:54:20Z",
     "link": "https://github.com/vitorecomp/nanobanana-harness",
     "ssh_link": "git@github.com:vitorecomp/nanobanana-harness.git",
     "is_fork": false,
@@ -648,7 +648,7 @@
     "is_template": false
   },
   "personal-infra": {
-    "last_updated": "2026-11-21T01:08:34Z",
+    "last_updated": "2026-11-30T16:16:46Z",
     "link": "https://github.com/vitorecomp/personal-infra",
     "ssh_link": "git@github.com:vitorecomp/personal-infra.git",
     "is_fork": false,
@@ -657,7 +657,7 @@
     "is_template": false
   },
   "personal-life-manager": {
-    "last_updated": "2026-11-23T05:39:12Z",
+    "last_updated": "2026-11-30T01:10:56Z",
     "link": "https://github.com/vitorecomp/personal-life-manager",
     "ssh_link": "git@github.com:vitorecomp/personal-life-manager.git",
     "is_fork": false,
@@ -846,7 +846,7 @@
     "is_template": false
   },
   "sei-mcp-prodesp": {
-    "last_updated": "2026-11-20T21:35:57Z",
+    "last_updated": "2026-11-25T00:28:30Z",
     "link": "https://github.com/vitorecomp/sei-mcp-prodesp",
     "ssh_link": "git@github.com:vitorecomp/sei-mcp-prodesp.git",
     "is_fork": false,
@@ -990,7 +990,7 @@
     "is_template": false
   },
   "vitorecomp": {
-    "last_updated": "2026-11-23T02:46:32Z",
+    "last_updated": "2026-11-29T14:46:19Z",
     "link": "https://github.com/vitorecomp/vitorecomp",
     "ssh_link": "git@github.com:vitorecomp/vitorecomp.git",
     "is_fork": false,
