@@ -285,15 +285,29 @@ fi
 if $DO_COPY && ! gcloud storage buckets describe "gs://$OLD_BUCKET" --project "$PROJECT" >/dev/null 2>&1; then
   echo "[warn] gs://$OLD_BUCKET not found: nothing to copy."
 elif $DO_COPY; then
-  echo "[copy] gs://$OLD_BUCKET -> gs://$NEW_BUCKET (model weights first; can take a while)..."
-  run gcloud storage rsync -r --exclude='^(actions-runner-state|boot-hook)/' "gs://$OLD_BUCKET" "gs://$NEW_BUCKET"
+  # A fresh move copies over whatever the target holds (the old region is the live copy; the target may keep stale
+  # data from an earlier stay). A resumed move never overwrites: anything already in the target was either copied by
+  # the interrupted run or written later by the new region's VM (newer deploys, boot hook, harness state); copying
+  # the old bucket over it rolled the boot hook and the harness files back once.
+  NO_CLOBBER=()
+  if $RESUMING || $BUCKET_HANDED_OVER; then NO_CLOBBER=(--no-clobber); fi
+  echo "[copy] gs://$OLD_BUCKET -> gs://$NEW_BUCKET (model weights first; can take a while)${NO_CLOBBER[*]:+; resumed move: existing objects are kept}..."
+  run gcloud storage rsync -r "${NO_CLOBBER[@]}" --exclude='^(actions-runner-state|boot-hook)/' "gs://$OLD_BUCKET" "gs://$NEW_BUCKET"
   # Boot hook last, so a new VM never resumes before the data it restores is there. Re-armed as hook.sh (also when
   # the old VM was lost mid-resume); a hook disarmed after a real failure stays behind: the pipeline publishes anew.
   hook_src=""
+  target_hook=""
+  if (( ${#NO_CLOBBER[@]} )); then
+    for h in hook.sh running.sh failed.sh; do
+      if gcloud storage ls "gs://$NEW_BUCKET/boot-hook/$h" >/dev/null 2>&1; then target_hook="$h"; break; fi
+    done
+  fi
   for h in hook.sh running.sh; do
     if gcloud storage ls "gs://$OLD_BUCKET/boot-hook/$h" >/dev/null 2>&1; then hook_src="$h"; break; fi
   done
-  if [[ -n "$hook_src" ]]; then
+  if [[ -n "$target_hook" ]]; then
+    echo "[copy] Keeping the boot hook already in $TO_REGION ($target_hook): it is the same or newer than the old region's."
+  elif [[ -n "$hook_src" ]]; then
     run gcloud storage rsync -r --exclude='^(hook|running|failed)\.sh$|^attempts$|^last-shutdown\.txt$' \
       "gs://$OLD_BUCKET/boot-hook" "gs://$NEW_BUCKET/boot-hook"
     run gcloud storage cp "gs://$OLD_BUCKET/boot-hook/$hook_src" "gs://$NEW_BUCKET/boot-hook/hook.sh"
