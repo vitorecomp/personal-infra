@@ -248,7 +248,7 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 
 | Service in [`compose.yml`](./gpu-dev-machine/compose.yml) | GPU VM Port | Local Storage on `/mnt/data` & Regional GCS Cache | Role & Configuration |
 | :--- | :--- | :--- | :--- |
-| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, `--max-model-len=65536`). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
+| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, DSpark speculative decoding, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, `--max-model-len=65536`; measured results and rejected options under *vLLM performance* below). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
 | **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. |
 | **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |
@@ -358,6 +358,31 @@ It removes the old bucket from Terraform state (kept, with all data), creates th
 key; not the runner credentials, the new VM registers fresh) with the boot hook and its snapshot last, then runs
 `deploy.sh --force-move --region=<new>` and records `REGION` in `development/.env`. The new VM finds the hook and
 resumes the stack by itself (~1 h). The old bucket is left for you to delete once the new region works.
+
+### vLLM performance (measured 2026-11-30)
+
+Through the private gateway from `personal-host` (streaming; single stream = decode tok/s after the first token, 1024
+tokens; prefill = ~14k-token prompt with a random prefix; aggregate = 512 tokens per stream):
+
+| Configuration | Single stream | Prefill | 4 streams | 8 streams | Model load |
+|---|---|---|---|---|---|
+| TP 4, `--cpu-offload-gb=48` (before) | 9.8 tok/s | 278 tok/s | 11.8 tok/s | — | ~13 min |
+| TP 8, all weights in VRAM | 96 tok/s | 10.0k tok/s | 284 tok/s | 451 tok/s | ~13 min |
+| TP 8 + DSpark (k=5), Engram `use_thp: true` | 179 tok/s | 10.2k tok/s | 352 tok/s | 488 tok/s | **57 min** |
+| **TP 8 + DSpark (k=5), `use_thp: false` (current)** | **170 tok/s** | 9.6k tok/s | 371 tok/s | 518 tok/s | ~13 min cold, ~5 min warm |
+| TP 8 + expert parallelism + DSpark | 146 tok/s | 10.5k tok/s | 354 tok/s | 508 tok/s | — |
+
+- **CPU offload** was sized from the 475 GiB checkpoint, but only ~316 GiB reaches the GPUs (the Engram tables, 183 GiB,
+  stay in host RAM; the DSpark `mtp.*` stages only load with speculative decoding); offloaded weights cross PCIe on every
+  token.
+- **DSpark** (`method: dspark`; `mtp` is rejected for V4.1) has a mean acceptance length of ~2.7. Adaptive verification
+  fails at startup ("DeepseekV41IndexerBackend attention backend does not support" on-device trimming), so every block
+  is verified.
+- **Engram `use_thp: true`** makes vLLM evict the checkpoint from the page cache (twice), so the DSpark drafter re-read
+  475 GiB from disk; with `false` the decode speed is within run-to-run noise and loading is 10x faster.
+- **Expert parallelism** saves 11.6 GiB/GPU of weights but costs ~14% single-stream speed: not used.
+- vLLM disables its custom all-reduce on more than two PCIe-only GPUs (no NVLink on RTX PRO 6000), so TP all-reduces
+  go through NCCL.
 
 ### Use LiteLLM & the DeepSeek Harness from `personal-host` (private)
 
