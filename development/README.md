@@ -248,7 +248,7 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 
 | Service in [`compose.yml`](./gpu-dev-machine/compose.yml) | GPU VM Port | Local Storage on `/mnt/data` & Regional GCS Cache | Role & Configuration |
 | :--- | :--- | :--- | :--- |
-| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, DSpark speculative decoding, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, `--max-model-len=65536`; measured results and rejected options under *vLLM performance* below). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
+| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, DSpark speculative decoding, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, context window `--max-model-len` 262144 on 8 GPUs / 65536 on 4 (set with the TP size); measured results and rejected options under *vLLM performance* below). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
 | **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. |
 | **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |
@@ -381,6 +381,9 @@ tokens; prefill = ~14k-token prompt with a random prefix; aggregate = 512 tokens
 - **Engram `use_thp: true`** makes vLLM evict the checkpoint from the page cache (twice), so the DSpark drafter re-read
   475 GiB from disk; with `false` the decode speed is within run-to-run noise and loading is 10x faster.
 - **Expert parallelism** saves 11.6 GiB/GPU of weights but costs ~14% single-stream speed: not used.
+- **Context window:** 262144 tokens on 8 GPUs (KV cache ~4M tokens, so all 8 sequences fit at full length; the DSA
+  indexer adds a 4 GiB/GPU max-num-batched-tokens x max-model-len buffer), 65536 on 4 GPUs, where 256k would leave
+  room for about one request. vLLM, the harness (`contextWindow`) and `configure_opencode.sh` all follow it.
 - vLLM disables its custom all-reduce on more than two PCIe-only GPUs (no NVLink on RTX PRO 6000), so TP all-reduces
   go through NCCL.
 
@@ -413,7 +416,8 @@ Both ports are closed while the GPU machine is stopped or preempted; autossh rec
 
 **OpenCode (local) on the gateway.** With the `ssh -L 4000:127.0.0.1:4000 ...` forward running,
 `./development/scripts/configure_opencode.sh` adds the private model to `~/.config/opencode/opencode.json`
-(OpenAI-compatible provider `litellm`, 65536 context / 8192 output, default model) with the key in a mode-0600 file;
+(OpenAI-compatible provider `litellm`, 8192 output, default model; the context window is read from the gateway: 262144
+on 8 GPUs, 65536 on 4, so re-run it after `deploy.sh --gpus`) with the key in a mode-0600 file;
 `--check` verifies the models and one tool call through the gateway. Then just run `opencode`.
 
 **Harness login (passwordless).** Open `http://127.0.0.1:3080/` (on personal-host, or through

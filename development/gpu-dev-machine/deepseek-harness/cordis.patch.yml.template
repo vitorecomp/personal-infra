@@ -12,10 +12,10 @@
         baseURL: __LITELLM_BASE_URL__
         models:
           # A hand-declared model has no catalog limits: without them dsh asks for 128000 output tokens and vLLM
-          # (--max-model-len=65536 in compose.yml) rejects the request.
+          # rejects the request. contextWindow = vLLM's --max-model-len (HARNESS_CONTEXT_WINDOW from compose.yml).
           - id: deepseek-v4.1-flash
             name: DeepSeek V4.1 Flash (private, full unquantized)
-            contextWindow: 65536
+            contextWindow: __CONTEXT_WINDOW__
             maxTokens: 8192
             input: [text]
 - id: agent-default-model

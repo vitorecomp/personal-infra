@@ -193,7 +193,7 @@ if $DRY_RUN; then
   echo "[dry-run] Step 2: Wait for the VM startup script$($RESUME || echo ' and a running boot hook'); restore reverse-tunnel/, deepseek-harness/, vllm-cache/, huggingface/ from the GCS cache into empty targets"
   echo "[dry-run] Step 3: Ensure Podman, podman-compose, NVIDIA driver + CDI (/etc/cdi/nvidia.yaml), persistent journal, gpu-gcs-sync timer, /mnt/data storage"
   $RESUME || echo "[dry-run] Step 4: Sync stack files (+ this script under .deploy/) to $REMOTE_STACK_DIR and write mode-0600 .env + tunnel key"
-  echo "[dry-run] Step 5a: Count GPUs (nvidia-smi -L) and set VLLM_TENSOR_PARALLEL_SIZE=8 (>= 8 GPUs) or 4 (>= 4) in .env; fewer than 4 fails"
+  echo "[dry-run] Step 5a: Count GPUs (nvidia-smi -L) and set VLLM_TENSOR_PARALLEL_SIZE / VLLM_MAX_MODEL_LEN in .env: 8 / 262144 (>= 8 GPUs) or 4 / 65536 (>= 4); fewer than 4 fails"
   echo "[dry-run] Step 5: sudo TMPDIR=$DATA_ROOT/containers/tmp podman-compose -f compose.yml up -d --build ${SERVICES_TO_START[*]}"
   echo "[dry-run] Step 6: sudo /usr/local/bin/gpu-gcs-sync --fast (persist stack files + .env to the GCS cache; output redacted)"
   echo "[dry-run] Step 7: wait for model: ${WAIT_FOR_MODEL} (vllm-server /health + one LiteLLM chat, timeout ${MODEL_READY_TIMEOUT_SEC}s)"
@@ -636,16 +636,16 @@ chmod 0600 "${REMOTE_STACK_DIR}/.env"
 # mode too: the .env restored at boot holds what the last pipeline saw, and the VM may have changed shape since.
 gpu_count="$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ' || true)"
 if (( ${gpu_count:-0} >= 8 )); then
-  tp_size=8
+  tp_size=8; max_len=262144
 elif (( ${gpu_count:-0} >= 4 )); then
-  tp_size=4
+  tp_size=4; max_len=65536   # 256k leaves room for about one request on 4 GPUs (DSA indexer buffer + DSpark)
 else
   echo "[error] nvidia-smi lists ${gpu_count:-0} GPU(s); DeepSeek-V4.1-Flash needs at least 4 to fit in VRAM." >&2
   exit 1
 fi
-sed -i '/^VLLM_TENSOR_PARALLEL_SIZE=/d' "${REMOTE_STACK_DIR}/.env"
-printf 'VLLM_TENSOR_PARALLEL_SIZE=%s\n' "$tp_size" >> "${REMOTE_STACK_DIR}/.env"
-echo "[deploy] ${gpu_count} GPUs: vLLM tensor parallel size ${tp_size}."
+sed -i -E '/^VLLM_(TENSOR_PARALLEL_SIZE|MAX_MODEL_LEN)=/d' "${REMOTE_STACK_DIR}/.env"
+printf 'VLLM_TENSOR_PARALLEL_SIZE=%s\nVLLM_MAX_MODEL_LEN=%s\n' "$tp_size" "$max_len" >> "${REMOTE_STACK_DIR}/.env"
+echo "[deploy] ${gpu_count} GPUs: vLLM tensor parallel size ${tp_size}, context window ${max_len} tokens."
 
 if [[ -n "$TUNNEL_KEY_B64" ]]; then
   printf '%s' "$TUNNEL_KEY_B64" | base64 -d | sudo tee "${DATA_ROOT}/reverse-tunnel/id_ed25519" >/dev/null

@@ -11,7 +11,9 @@ mkdir -p "${DSH_HOME}"
 
 # Home-level patch (applies to every profile, after each profile's own patch): the private LiteLLM gateway as the
 # `litellm` route and the default model. Refreshed on every start; see the template for details.
-sed "s|__LITELLM_BASE_URL__|${LITELLM_BASE_URL}|g" \
+context_window="${HARNESS_CONTEXT_WINDOW:-65536}"
+[[ "$context_window" =~ ^[0-9]+$ ]] || { echo "[warn] HARNESS_CONTEXT_WINDOW='$context_window' is not a number; using 65536." >&2; context_window=65536; }
+sed -e "s|__LITELLM_BASE_URL__|${LITELLM_BASE_URL}|g" -e "s|__CONTEXT_WINDOW__|${context_window}|g" \
   /etc/deepseek-harness/cordis.patch.yml.template > "${DSH_HOME}/cordis.patch.yml"
 
 # `dsh web` binds loopback only (127.0.0.1:3081). Caddy fronts it on 0.0.0.0:3080 inside the container namespace

@@ -6,8 +6,9 @@
 #     ssh -N -L 4000:127.0.0.1:4000 -L 3080:127.0.0.1:3080 ubuntu@<personal-host>
 #
 # Merges into the existing OpenCode config (every other setting is kept):
-#   * one OpenAI-compatible provider (default id `litellm`) with the gateway's model and its real limits (vLLM serves
-#     --max-model-len=65536; a larger output budget is rejected);
+#   * one OpenAI-compatible provider (default id `litellm`) with the gateway's model and its real limits: the context
+#     window is read from the gateway (vLLM's max_model_len follows the GPU count: 262144 on 8 GPUs, 65536 on 4), so
+#     re-run this after switching `deploy.sh --gpus`; the output cap stays at 8192;
 #   * that model as OpenCode's default (`--no-default-model` leaves the current default alone);
 #   * the API key never enters the config: it is copied from development/.env (LITELLM_MASTER_KEY) to a mode-0600 key
 #     file the config references as `{file:...}` (`--key-source env` uses `{env:LITELLM_MASTER_KEY}` instead).
@@ -26,7 +27,8 @@ PROVIDER_ID="litellm"
 PROVIDER_NAME="Private DeepSeek (LiteLLM)"
 MODEL_ID="deepseek-v4.1-flash"
 MODEL_NAME="DeepSeek V4.1 Flash (private)"
-CONTEXT=65536
+CONTEXT=auto
+CONTEXT_FALLBACK=65536
 OUTPUT=8192
 KEY_SOURCE="file"
 KEY_FILE=""
@@ -49,7 +51,8 @@ Options:
   --provider-name=NAME   Provider display name
   --model-id=ID          Model id served by LiteLLM (default: $MODEL_ID)
   --model-name=NAME      Model display name
-  --context=N            Context window (vLLM --max-model-len; default: $CONTEXT)
+  --context=N|auto       Context window; auto (default) reads vLLM's max_model_len through the gateway, falling
+                         back to $CONTEXT_FALLBACK when it is unreachable
   --output=N             Output token cap (default: $OUTPUT)
   --key-source=file|env  file: copy $KEY_VAR to a 0600 key file referenced as {file:...} (default);
                          env: reference {env:$KEY_VAR} (export it before starting opencode)
@@ -84,7 +87,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$KEY_SOURCE" == "file" || "$KEY_SOURCE" == "env" ]] || { echo "[error] --key-source must be file or env." >&2; exit 1; }
-[[ "$CONTEXT" =~ ^[0-9]+$ && "$OUTPUT" =~ ^[0-9]+$ ]] || { echo "[error] --context/--output must be integers." >&2; exit 1; }
+[[ ( "$CONTEXT" == auto || "$CONTEXT" =~ ^[0-9]+$ ) && "$OUTPUT" =~ ^[0-9]+$ ]] || { echo "[error] --context must be an integer or auto, --output an integer." >&2; exit 1; }
 KEY_FILE="${KEY_FILE:-$CONFIG_HOME/opencode/secrets/$PROVIDER_ID.key}"
 KEY_FILE="${KEY_FILE/#\~/$HOME}"
 CONFIG="${CONFIG/#\~/$HOME}"
@@ -103,6 +106,33 @@ if [[ "$KEY_SOURCE" == "file" ]] || $CHECK; then
   fi
 fi
 PREFIX="[ok] Updated"; $DRY_RUN && PREFIX="[dry-run] Would update"
+auth() { printf 'Authorization: Bearer %s\n' "$KEY"; }  # header via stdin: the key never appears in argv
+
+# --- Context window: vLLM rejects an impossible output budget, before generating anything, with
+#     "max_tokens=... cannot be greater than max_model_len=N"; that N is the context window. ---------------------------
+if [[ "$CONTEXT" == auto ]]; then
+  detected=""
+  if [[ -n "$KEY" && "$KEY" != "__generate__" ]]; then
+    probe='{"model":"'"$MODEL_ID"'","max_tokens":100000000,"messages":[{"role":"user","content":"hi"}]}'
+    detected="$(auth | curl -s --max-time 20 -H @- -H 'Content-Type: application/json' -d "$probe" "${BASE_URL%/}/chat/completions" 2>/dev/null \
+      | grep -oE 'max_model_len=[0-9]+|maximum context length is [0-9]+' | grep -oE '[0-9]+$' | head -n1 || true)"
+  fi
+  if [[ -n "$detected" ]]; then
+    CONTEXT="$detected"
+    echo "[ok] The gateway serves a ${CONTEXT}-token context window (vLLM max_model_len)."
+  else
+    # Keep what an earlier run configured (a run without the forward must not shrink a correct 262144 to the fallback).
+    configured="$(python3 -c 'import json, sys
+try:
+    c = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(int(c["provider"][sys.argv[2]]["models"][sys.argv[3]]["limit"]["context"]))
+except Exception:
+    pass' "$CONFIG" "$PROVIDER_ID" "$MODEL_ID" 2>/dev/null || true)"
+    CONTEXT="${configured:-$CONTEXT_FALLBACK}"
+    echo "[warn] Could not read the context window from the gateway at $BASE_URL (SSH forward down, VM off, or no key);"
+    echo "       using $CONTEXT ($([[ -n "$configured" ]] && echo "already configured" || echo "default")); pass --context=N, or re-run with the forward up."
+  fi
+fi
 
 # --- Key file (mode 0600 in a 0700 directory; the key itself is never printed) ------------------------------------
 if [[ "$KEY_SOURCE" == "file" ]]; then
@@ -179,7 +209,6 @@ esac
 # --- Optional gateway check: models, then one tool call ------------------------------------------------------------
 if $CHECK; then
   base="${BASE_URL%/}"
-  auth() { printf 'Authorization: Bearer %s\n' "$KEY"; }  # header via stdin: the key never appears in argv
   models="$(auth | curl -s --max-time 15 -H @- "$base/models" 2>/dev/null || true)"
   if [[ -z "$models" ]]; then
     echo "[error] Gateway unreachable at $base. Start the SSH forward first:"
