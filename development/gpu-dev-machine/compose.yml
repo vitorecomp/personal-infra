@@ -54,7 +54,10 @@ services:
       # ~83.4 of 95.06 GiB. Most of the 475 GiB checkpoint never reaches the GPUs: the Engram tables stay in host RAM
       # (engram cpu_offload below) and the MTP layers are only loaded with speculative decoding.
       # 0.95 leaves ~6.9 GiB/GPU of KV cache (~0.51 GiB per 65k-token request): enough for --max-num-seqs=8 at full length.
-      - '--engram-config={"cpu_offload": true, "use_thp": true}'
+      # use_thp=false: with transparent huge pages vLLM evicts the whole 475 GiB checkpoint from the page cache (before the
+      # Engram host tables are allocated and again after loading), so the DSpark drafter re-read it from disk: model
+      # loading took 57 min instead of ~13. These VMs have 1.4 TB of RAM; the page cache can keep the checkpoint.
+      - '--engram-config={"cpu_offload": true, "use_thp": false}'
       - --gpu-memory-utilization=0.95
       # Text only (LiteLLM, OpenCode and the harness send no images): the vision encoder is not loaded and its encoder
       # cache is not profiled, which returns that VRAM to the KV cache.
