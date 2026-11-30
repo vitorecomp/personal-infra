@@ -59,6 +59,7 @@ USE_SPOT="${USE_SPOT:-}"
 USE_DEFAULT_VPC="${USE_DEFAULT_VPC:-}"
 DEFAULT_VPC_NAME="${DEFAULT_VPC_NAME:-}"
 ENABLE_INGRESS_FIREWALLS="${ENABLE_INGRESS_FIREWALLS:-}"
+ENABLE_AUTOHEALING="${ENABLE_AUTOHEALING:-}"
 SSH_PROXY_CIDRS="${SSH_PROXY_CIDRS:-}"
 GCP_SSH_HOSTNAME_TEMPLATE="${GCP_SSH_HOSTNAME_TEMPLATE:-}"
 GCP_SSH_TEMPLATE_ACCOUNT_SUFFIX="${GCP_SSH_TEMPLATE_ACCOUNT_SUFFIX:-}"
@@ -113,6 +114,8 @@ GCP / Terraform Options:
   --name-prefix=PREFIX          Resource name prefix override (default: dev-gpu)
   --spot                        Provision the GPU VM as a Spot VM with cross-zone failover (default)
   --no-spot, --standard         Provision the GPU VM as a Standard on-demand VM (sets use_spot=false)
+  --autohealing                 Enable MIG HTTP autohealing on the gpu-health probe (sets enable_autohealing=true)
+  --no-autohealing              Disable MIG HTTP autohealing (default; sets enable_autohealing=false)
   --use-default-vpc             Attach the MIG to the existing 'default' VPC instead of creating a custom VPC
   --no-use-default-vpc          Create and use a dedicated custom VPC (default; alias: --custom-vpc)
   --default-vpc-name=NAME       Existing VPC name when --use-default-vpc is set (default: default)
@@ -202,6 +205,8 @@ while [[ $# -gt 0 ]]; do
     --name-prefix) require_arg "$1" "${2:-}"; NAME_PREFIX="$2"; shift 2 ;;
     --spot) USE_SPOT="true"; shift ;;
     --no-spot|--standard) USE_SPOT="false"; shift ;;
+    --autohealing|--enable-autohealing) ENABLE_AUTOHEALING="true"; shift ;;
+    --no-autohealing|--disable-autohealing) ENABLE_AUTOHEALING="false"; shift ;;
     --use-default-vpc) USE_DEFAULT_VPC="true"; shift ;;
     --no-use-default-vpc|--custom-vpc) USE_DEFAULT_VPC="false"; shift ;;
     --default-vpc-name=*) DEFAULT_VPC_NAME="${1#*=}"; USE_DEFAULT_VPC="${USE_DEFAULT_VPC:-true}"; shift ;;
@@ -610,7 +615,7 @@ run_azure_or_onprem_terraform() {
 
 run_gcp_terraform() {
   local tfvars_project tfvars_region tfvars_zones tfvars_zone tfvars_cache_bucket
-  local tfvars_machine tfvars_prefix tfvars_use_spot tfvars_use_default_vpc
+  local tfvars_machine tfvars_prefix tfvars_use_spot tfvars_use_default_vpc tfvars_enable_autohealing
   local tfvars_repo tfvars_runner_name tfvars_runner_labels tfvars_runner_user
   tfvars_project="$(tfvars_get_string project_id)"
   tfvars_region="$(tfvars_get_string region)"
@@ -621,6 +626,7 @@ run_gcp_terraform() {
   tfvars_prefix="$(tfvars_get_string name_prefix)"
   tfvars_use_spot="$(tfvars_get_bool use_spot)"
   tfvars_use_default_vpc="$(tfvars_get_bool use_default_vpc)"
+  tfvars_enable_autohealing="$(tfvars_get_bool enable_autohealing)"
   tfvars_repo="$(tfvars_get_string github_repo)"
   tfvars_runner_name="$(tfvars_get_string runner_name)"
   tfvars_runner_labels="$(tfvars_get_string runner_labels)"
@@ -636,6 +642,7 @@ run_gcp_terraform() {
   [[ -z "$USE_DEFAULT_VPC" ]] && USE_DEFAULT_VPC="$(dotenv_get_string USE_DEFAULT_VPC)"
   [[ -z "$DEFAULT_VPC_NAME" ]] && DEFAULT_VPC_NAME="$(dotenv_get_string DEFAULT_VPC_NAME)"
   [[ -z "$ENABLE_INGRESS_FIREWALLS" ]] && ENABLE_INGRESS_FIREWALLS="$(dotenv_get_string ENABLE_INGRESS_FIREWALLS)"
+  [[ -z "$ENABLE_AUTOHEALING" ]] && ENABLE_AUTOHEALING="$(dotenv_get_string ENABLE_AUTOHEALING)"
   [[ -z "$SSH_PROXY_CIDRS" ]] && SSH_PROXY_CIDRS="$(dotenv_get_string SSH_PROXY_CIDRS)"
   [[ -z "$GCP_SSH_HOSTNAME_TEMPLATE" ]] && GCP_SSH_HOSTNAME_TEMPLATE="$(dotenv_get_string GCP_SSH_HOSTNAME_TEMPLATE)"
   [[ -z "$GCP_SSH_TEMPLATE_ACCOUNT_SUFFIX" ]] && GCP_SSH_TEMPLATE_ACCOUNT_SUFFIX="$(dotenv_get_string GCP_SSH_TEMPLATE_ACCOUNT_SUFFIX)"
@@ -714,6 +721,9 @@ run_gcp_terraform() {
   if [[ -n "$ENABLE_INGRESS_FIREWALLS" ]]; then
     effective_enable_ingress_firewalls="$(normalize_bool "$ENABLE_INGRESS_FIREWALLS" "ENABLE_INGRESS_FIREWALLS")"
   fi
+
+  local effective_enable_autohealing
+  effective_enable_autohealing="$(normalize_bool "${ENABLE_AUTOHEALING:-${tfvars_enable_autohealing:-false}}" "ENABLE_AUTOHEALING")"
 
   # Region & Zones resolution:
   #   - CLI --zones / --zone is authoritative (derives region from first zone if --region is unset).
@@ -834,6 +844,7 @@ PY
     if [[ -n "$effective_enable_ingress_firewalls" ]]; then
       var_args+=(-var="enable_ingress_firewalls=${effective_enable_ingress_firewalls}")
     fi
+    var_args+=(-var="enable_autohealing=${effective_enable_autohealing}")
     if [[ -n "$tf_ssh_proxy_cidrs_json" ]]; then
       var_args+=(-var="ssh_proxy_cidrs=${tf_ssh_proxy_cidrs_json}")
     fi
@@ -887,6 +898,7 @@ PY
     echo "[dry-run] Project / Workspace:  $effective_project / $tf_workspace"
     echo "[dry-run] Region / Target Zones: $default_region / ${explicit_zones_csv:-all GPU-capable zones in region} (cycle_regions=$CYCLE_REGIONS${REGIONS_LIST:+, regions=$REGIONS_LIST})"
     echo "[dry-run] Provisioning Model:   $provisioning_desc"
+    echo "[dry-run] Autohealing:          $([[ "$effective_enable_autohealing" == "true" ]] && echo "enabled (enable_autohealing=true)" || echo "disabled (enable_autohealing=false; pass --autohealing to enable)")"
     echo "[dry-run] VPC Network:          $vpc_mode_desc"
     local machine_note=""
     [[ -z "$MACHINE_TYPE" && -z "$tfvars_machine" ]] && machine_note=" (default; an existing deployment keeps its machine type)"

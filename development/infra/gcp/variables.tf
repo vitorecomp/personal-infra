@@ -152,9 +152,9 @@ variable "enable_ingress_firewalls" {
 }
 
 variable "enable_autohealing" {
-  description = "Recreate the GPU VM when its host probe (gpu-health) reports the GitHub Actions runner service inactive (after a 30 min boot grace), or stops answering. Creates one firewall rule (health_check_port from Google's health-check ranges only), independent of enable_ingress_firewalls."
+  description = "Opt-in MIG autohealing: recreate the GPU VM when its host probe (gpu-health) reports the GitHub Actions runner service inactive (after a 30 min boot grace), or stops answering. Disabled by default (projects with external firewall controllers like GCE Enforcer drop the health-check ingress rule); enable via deploy.sh --autohealing or ENABLE_AUTOHEALING=true."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "health_check_port" {

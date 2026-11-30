@@ -27,6 +27,7 @@ DEV_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$DEV_ROOT/.." && pwd)"
 INFRA_DIR="$DEV_ROOT/infra/gcp"
 ENV_FILE="$DEV_ROOT/.env"
+FROM_REGION_ARG=""
 TO_REGION=""
 ZONES=""
 PROJECT="${PROJECT_ID:-}"
@@ -46,6 +47,7 @@ Moves the GPU dev machine's Regional MIG and its regional GCS cache bucket to RE
 
 Options:
   --to=REGION         Target region (required), e.g. europe-west4
+  --from=REGION       Source cache region override (default: auto-discovered from Terraform state or GCS)
   --zones=Z1,Z2       Target zones (default: every zone of REGION offering the machine type)
   --project=ID        GCP project (default: PROJECT_ID env, development/.env, or the active gcloud project)
   --env-file=PATH     deploy.sh env file (default: development/.env); REGION is recorded there afterwards
@@ -62,6 +64,8 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --from=*) FROM_REGION_ARG="${1#*=}"; shift ;;
+    --from) FROM_REGION_ARG="${2:-}"; shift 2 ;;
     --to=*) TO_REGION="${1#*=}"; shift ;;
     --to) TO_REGION="${2:-}"; shift 2 ;;
     --zones=*) ZONES="${1#*=}"; shift ;;
@@ -79,6 +83,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TO_REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || { echo "[error] --to=REGION is required (e.g. europe-west4)." >&2; exit 1; }
+if [[ -n "$FROM_REGION_ARG" ]]; then
+  [[ "$FROM_REGION_ARG" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || { echo "[error] Invalid --from=REGION: '$FROM_REGION_ARG' (e.g. europe-west2)." >&2; exit 1; }
+fi
 if [[ -n "$ZONES" ]]; then
   for z in ${ZONES//,/ }; do
     [[ "${z%-*}" == "$TO_REGION" ]] || { echo "[error] Zone $z is not in $TO_REGION." >&2; exit 1; }
@@ -119,8 +126,16 @@ else
   echo "[error] terraform not found (run: mise trust && mise install)." >&2; exit 1
 fi
 
-# Same credentials as deploy.sh for standard accounts: the logged-in gcloud session.
-if [[ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]] && ! $DRY_RUN; then
+# Same credentials as deploy.sh: @google.com accounts enforce CBA/mTLS on `gcloud auth print-access-token`,
+# which fails Terraform with 401 ACCESS_TOKEN_TYPE_UNSUPPORTED; use ADC for @google.com, gcloud token otherwise.
+logged_account="$(gcloud config get-value account 2>/dev/null || true)"
+if [[ "${logged_account,,}" == *@google.com ]]; then
+  unset GOOGLE_OAUTH_ACCESS_TOKEN
+  adc_file="${GOOGLE_APPLICATION_CREDENTIALS:-${CLOUDSDK_CONFIG:-$HOME/.config/gcloud}/application_default_credentials.json}"
+  if ! $DRY_RUN && [[ ! -f "$adc_file" ]]; then
+    echo "[error] Application Default Credentials not found at $adc_file (run: gcloud auth application-default login)." >&2; exit 1
+  fi
+elif [[ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]] && ! $DRY_RUN; then
   GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token 2>/dev/null || true)"
   [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || { echo "[error] No gcloud session (run: gcloud auth login)." >&2; exit 1; }
   export GOOGLE_OAUTH_ACCESS_TOKEN
@@ -138,10 +153,32 @@ state_attr() {  # ADDRESS ATTRIBUTE -> value from the Terraform state, empty whe
 MIG_REGION="$(state_attr google_compute_region_instance_group_manager.gpu region)"
 SUBNET_REGION="$(state_attr 'google_compute_subnetwork.subnet[0]' region)"
 STATE_BUCKET="$(state_attr google_storage_bucket.gpu_cache name)"
-[[ -n "$STATE_BUCKET" ]] || { echo "[error] No cache bucket in workspace '$PROJECT' (nothing deployed here?)." >&2; exit 1; }
-[[ "$STATE_BUCKET" == *-cache-* ]] || { echo "[error] Cache bucket '$STATE_BUCKET' does not follow <project>-<prefix>-cache-<region> (custom CACHE_BUCKET_NAME?); move by hand." >&2; exit 1; }
-BUCKET_BASE="${STATE_BUCKET%-cache-*}"
-FROM_REGION="${MIG_REGION:-${SUBNET_REGION:-${STATE_BUCKET##*-cache-}}}"
+STATE_COMPUTE_REGION="${MIG_REGION:-$SUBNET_REGION}"
+BUCKET_HANDED_OVER=false
+if [[ -n "$STATE_BUCKET" ]]; then
+  [[ "$STATE_BUCKET" == *-cache-* ]] || { echo "[error] Cache bucket '$STATE_BUCKET' does not follow <project>-<prefix>-cache-<region> (custom CACHE_BUCKET_NAME?); move by hand." >&2; exit 1; }
+  BUCKET_BASE="${STATE_BUCKET%-cache-*}"
+  DETECTED_FROM_REGION="${STATE_COMPUTE_REGION:-${STATE_BUCKET##*-cache-}}"
+else
+  BUCKET_BASE="$(printf '%s-%s' "$PROJECT" "$NAME_PREFIX" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+  DETECTED_FROM_REGION="$STATE_COMPUTE_REGION"
+  [[ -n "$STATE_COMPUTE_REGION" ]] && BUCKET_HANDED_OVER=true
+fi
+FROM_REGION="${FROM_REGION_ARG:-$DETECTED_FROM_REGION}"
+if [[ -z "$FROM_REGION" ]]; then
+  # Fallback auto-discovery: inspect existing GCS cache buckets matching <project>-<prefix>-cache-<region>.
+  discovered_buckets="$(gcloud storage buckets list --project "$PROJECT" --format='value(name)' 2>/dev/null \
+    | grep -E "^${BUCKET_BASE}-cache-[a-z]+-[a-z]+[0-9]+$" | sort -u || true)"
+  bucket_count="$(printf '%s\n' "$discovered_buckets" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [[ "$bucket_count" -eq 1 ]]; then
+    FROM_REGION="${discovered_buckets##*-cache-}"
+  elif [[ "$bucket_count" -gt 1 ]]; then
+    found_regions="$(printf '%s\n' "$discovered_buckets" | sed "s/^${BUCKET_BASE}-cache-//" | paste -sd, -)"
+    echo "[error] Multiple cache buckets found in '$PROJECT' ($found_regions): pass --from=REGION to choose one." >&2; exit 1
+  else
+    echo "[error] No cache bucket or MIG found in '$PROJECT' (pass --from=REGION or run deploy.sh for a fresh deploy)." >&2; exit 1
+  fi
+fi
 NEW_BUCKET="$BUCKET_BASE-cache-$TO_REGION"
 OLD_BUCKET="$BUCKET_BASE-cache-$FROM_REGION"
 (( ${#NEW_BUCKET} <= 63 )) || { echo "[error] New bucket name exceeds 63 characters: $NEW_BUCKET" >&2; exit 1; }
@@ -171,22 +208,43 @@ if [[ -n "$ZONES" ]]; then
     [[ ",$target_zones," == *",$z,"* ]] || { echo "[error] $MACHINE is not offered in $z (offered: $target_zones)." >&2; exit 1; }
   done
 fi
-gpu_quotas="$(MACHINE="$MACHINE" QJSON="$(gcloud compute regions describe "$TO_REGION" --project "$PROJECT" --format=json 2>/dev/null || true)" \
+gpu_quotas="$(MACHINE="$MACHINE" TO_REGION="$TO_REGION" PROJECT="$PROJECT" \
+  QJSON="$(gcloud compute regions describe "$TO_REGION" --project "$PROJECT" --format=json 2>/dev/null || true)" \
   python3 - <<'PY'
-import json, os
+import json, os, subprocess
 try:
     quotas = json.loads(os.environ.get("QJSON") or "{}").get("quotas", [])
 except ValueError:
     quotas = []
 family = {"g2": "L4", "g4": "RTX_PRO_6000", "a2": "A100", "a3": "H100"}.get(os.environ.get("MACHINE", "")[:2], "")
 gpus = [q for q in quotas if "GPU" in q.get("metric", "") and family in q.get("metric", "") and q.get("limit", 0) > 0]
-print(", ".join("%s=%d/%d" % (q["metric"], q["usage"], q["limit"]) for q in gpus) or "none with a limit > 0")
+out = ["%s=%d/%d" % (q["metric"], q["usage"], q["limit"]) for q in gpus]
+if not out and family == "RTX_PRO_6000":
+    # G4 / RTX PRO 6000 quotas live in Cloud Quotas API rather than legacy compute regions describe.
+    p = subprocess.run(
+        ["gcloud", "beta", "quotas", "info", "describe", "PREEMPTIBLE-NVIDIA-RTX-PRO-6000-GPUS-per-project-region",
+         "--service=compute.googleapis.com", f"--project={os.environ['PROJECT']}", "--format=json"],
+        capture_output=True, text=True
+    )
+    if p.returncode == 0:
+        try:
+            d = json.loads(p.stdout)
+            reg = os.environ["TO_REGION"]
+            for di in d.get("dimensionsInfos", []):
+                locs = di.get("applicableLocations", [])
+                val = di.get("details", {}).get("value")
+                if val and int(val) > 0 and (not locs or reg in locs):
+                    out.append(f"PREEMPTIBLE_NVIDIA_RTX_PRO_6000_GPUS=limit {val}")
+                    break
+        except (ValueError, TypeError):
+            pass
+print(", ".join(out) or "none with a limit > 0")
 PY
 )"
 
 cat <<EOF
 === Region move for project $PROJECT
-  from:          $FROM_REGION (bucket gs://$OLD_BUCKET)$($RESUMING && echo "  [resuming an interrupted move: bucket already handed over]")
+  from:          $FROM_REGION (bucket gs://$OLD_BUCKET)$({ $RESUMING || $BUCKET_HANDED_OVER; } && echo "  [resuming an interrupted move: bucket already handed over]")$([[ -n "$STATE_COMPUTE_REGION" && "$STATE_COMPUTE_REGION" != "$FROM_REGION" ]] && printf '\n  current MIG:   %s' "$STATE_COMPUTE_REGION")
   to:            $TO_REGION (bucket gs://$NEW_BUCKET)
   machine type:  $MACHINE, offered in: $target_zones${ZONES:+ (using $ZONES)}
   GPU quotas in $TO_REGION: $gpu_quotas
@@ -199,7 +257,13 @@ if ! $DRY_RUN && ! $ASSUME_YES; then
   [[ "$answer" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 1; }
 fi
 
-TF_VARS=(-var="project_id=$PROJECT" -var="region=$TO_REGION" -var="name_prefix=$NAME_PREFIX")
+TF_EXTRA_VARS=()
+env_use_default_vpc="$(dotenv_get USE_DEFAULT_VPC)"
+env_default_vpc_name="$(dotenv_get DEFAULT_VPC_NAME)"
+[[ -n "$env_use_default_vpc" ]] && TF_EXTRA_VARS+=(-var="use_default_vpc=$env_use_default_vpc")
+[[ -n "$env_default_vpc_name" ]] && TF_EXTRA_VARS+=(-var="default_vpc_name=$env_default_vpc_name")
+
+TF_VARS=(-var="project_id=$PROJECT" -var="region=$TO_REGION" -var="name_prefix=$NAME_PREFIX" "${TF_EXTRA_VARS[@]}")
 
 if ! $RESUMING; then
   # --- 2. Hand the old bucket over (kept, unmanaged) --------------------------------------------------------------
@@ -247,10 +311,12 @@ if gcloud storage ls "gs://$NEW_BUCKET/actions-runner-state/" >/dev/null 2>&1; t
 fi
 
 # --- 5. Tear down the old region's compute/network resources (their replacements would be created first) ---------
-TF_OLD_VARS=(-var="project_id=$PROJECT" -var="region=$FROM_REGION" -var="name_prefix=$NAME_PREFIX")
-run "${TF[@]}" destroy -input=false -auto-approve "${TF_OLD_VARS[@]}" \
-  -target=google_compute_region_instance_group_manager.gpu -target=google_compute_instance_template.gpu \
-  -target=google_compute_subnetwork.subnet -target=google_compute_router_nat.nat -target=google_compute_router.router
+if [[ -n "$STATE_COMPUTE_REGION" && "$STATE_COMPUTE_REGION" != "$TO_REGION" ]]; then
+  TF_OLD_VARS=(-var="project_id=$PROJECT" -var="region=$STATE_COMPUTE_REGION" -var="name_prefix=$NAME_PREFIX" "${TF_EXTRA_VARS[@]}")
+  run "${TF[@]}" destroy -input=false -auto-approve "${TF_OLD_VARS[@]}" \
+    -target=google_compute_region_instance_group_manager.gpu -target=google_compute_instance_template.gpu \
+    -target=google_compute_subnetwork.subnet -target=google_compute_router_nat.nat -target=google_compute_router.router
+fi
 
 # --- 6. Move the MIG -----------------------------------------------------------------------------------------------
 # The machine type is passed explicitly: step 5 removed the template from state, so deploy.sh cannot keep it by itself.
@@ -263,11 +329,12 @@ run "${DEPLOY_CMD[@]}" "${DEPLOY_ARGS[@]}"
 # --- 7. Record the region for later deploy.sh runs -----------------------------------------------------------------
 if [[ -f "$ENV_FILE" ]]; then
   if $DRY_RUN; then
-    echo "[dry-run] Would set REGION=$TO_REGION${ZONES:+ ZONES=$ZONES} in $ENV_FILE (stale ZONE/ZONES of $FROM_REGION cleared)."
+    echo "[dry-run] Would set REGION=$TO_REGION${ZONES:+ ZONES=$ZONES} in $ENV_FILE (stale ZONE/ZONES of ${STATE_COMPUTE_REGION:-$FROM_REGION} cleared)."
   else
-    python3 - "$ENV_FILE" "$TO_REGION" "$ZONES" "$FROM_REGION" <<'PY'
+    python3 - "$ENV_FILE" "$TO_REGION" "$ZONES" "$FROM_REGION" "$STATE_COMPUTE_REGION" <<'PY'
 import os, sys
-path, region, zones, old = sys.argv[1:5]
+path, region, zones, old_from, old_compute = sys.argv[1:6]
+old_regions = [r for r in (old_from, old_compute) if r and r != region]
 seen = set()
 out = []
 for line in open(path, encoding="utf-8").read().splitlines():
@@ -278,7 +345,7 @@ for line in open(path, encoding="utf-8").read().splitlines():
     elif key == "ZONES" and zones:
         line = f"ZONES={zones}"
         seen.add(key)
-    elif key in ("ZONES", "ZONE") and old in line.split("=", 1)[1]:
+    elif key in ("ZONES", "ZONE") and any(r in line.split("=", 1)[1] for r in old_regions):
         line = f"{key}="  # zones of the old region would pin deploy.sh back there
     out.append(line)
 for key, value in (("REGION", region), ("ZONES", zones)):

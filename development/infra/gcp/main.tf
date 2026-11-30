@@ -23,8 +23,9 @@ locals {
 
   effective_runner_name = trimspace(var.runner_name) != "" ? trimspace(var.runner_name) : "${var.name_prefix}-runner"
 
-  # Autohealing brings its own narrow firewall rule (probe port from Google's health checkers only), so it works
-  # whether or not the broad ingress rules are managed here (enable_ingress_firewalls; off with USE_DEFAULT_VPC setups).
+  # Opt-in MIG autohealing (off by default; enable via deploy.sh --autohealing or enable_autohealing = true).
+  # Brings its own narrow firewall rule (probe port from Google's health checkers only); only enable where VPC
+  # ingress rules for Google's health-check ranges (35.191.0.0/16, 130.211.0.0/22) are permitted.
   autohealing_enabled = var.enable_autohealing
   # gpu-health: always healthy for the first 30 min of a boot (driver install + reboot happen before the runner starts);
   # after that, healthy only while the GitHub Actions runner service is active.
