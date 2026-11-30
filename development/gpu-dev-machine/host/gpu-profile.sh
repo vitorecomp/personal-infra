@@ -89,11 +89,13 @@ wait_image_ready() {  # waits for image-server /health through the container net
 # image-server's conmon until the container stopped). Restarting that container releases it.
 release_stale_lock_holders() {  # LOCKFILE
   local fd pid comm cid
-  for fd in $(sudo find /proc/[0-9]*/fd -lname "$1" 2>/dev/null); do
+  # Holders can exit between the scan and the lookups (restarting one container ends its other descriptors too):
+  # every lookup tolerates a vanished process, also under `set -e` / pipefail in deploy_gpu_stack.sh.
+  for fd in $(sudo find /proc/[0-9]*/fd -lname "$1" 2>/dev/null || true); do
     pid="$(cut -d/ -f3 <<<"$fd")"
-    comm="$(sudo cat "/proc/$pid/comm" 2>/dev/null)"
+    comm="$(sudo cat "/proc/$pid/comm" 2>/dev/null || true)"
     [[ "$comm" == conmon ]] || continue
-    cid="$(sudo cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' '\n' | sed -n '/^-c$/{n;p;q}')"
+    cid="$( { sudo cat "/proc/$pid/cmdline" 2>/dev/null || true; } | tr '\0' '\n' | sed -n '/^-c$/{n;p;q}')" || cid=""
     [[ -n "$cid" ]] || continue
     log "The stack lock is held by the monitor of container $(sudo podman inspect -f '{{.Name}}' "$cid" 2>/dev/null || echo "${cid:0:12}") (an inherited descriptor): restarting it to release the lock."
     sudo timeout 120 podman restart --time 30 "$cid" >/dev/null 2>&1 || true
