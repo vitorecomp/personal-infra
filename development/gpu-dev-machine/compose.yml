@@ -48,6 +48,8 @@ services:
       - --port=8000
       # Set by deploy_gpu_stack.sh from the GPUs this VM has (4 or 8: `deploy.sh --gpus=4|8`), at deploy and at boot.
       - --tensor-parallel-size=${VLLM_TENSOR_PARALLEL_SIZE:-4}
+      # Experts sharded by expert across the TP ranks (all-to-all) instead of every expert split TP-ways (all-reduce).
+      - --enable-expert-parallel
       # No --cpu-offload-gb: every weight vLLM puts on the GPUs fits in VRAM, and offloaded weights cross PCIe on every
       # token (48 GiB/GPU offloaded capped decode at ~9.7 tok/s). Measured per GPU with TP 4 (v0.34.0 logs): 79.0 GiB of
       # weights (30.66 on GPU + 48.34 offloaded), 2.06 GiB non-torch, 2.12 GiB peak activation, 0.26 GiB CUDA graphs =
