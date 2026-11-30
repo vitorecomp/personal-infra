@@ -393,6 +393,19 @@ the switcher (http://127.0.0.1:3090 through the forward above):
   vllm-omni as `openai/` models: OpenAI's image fields at the top level, diffusion settings (`seed`,
   `num_inference_steps`, `guidance_scale`, `true_cfg_scale`, `negative_prompt`) in `extra_body`. `/v1/images/edits`
   takes input images (Qwen-Image up to 10, FLUX.2-klein up to 4, Krea none).
+- **Measured (2026-11-30, notebook run through the gateway):**
+
+  | | Qwen-Image-2.1-Turbo | FLUX.2-klein-9B | Krea 2 Turbo |
+  |---|---|---|---|
+  | Memory per GPU | ~17.5 GiB on 4 GPUs | 20.1 GiB on 4 GPUs | 10.8 GiB on 8 GPUs |
+  | 1024x1024 | 4.3 s | 3.2 s (4 steps) | 14.3 s (8 steps) |
+  | Other | batch of 4 at 768^2: 7.8 s; conditioned edit 5.7 s | 2/4/8 steps at 768^2: 1.2/1.5/2.2 s; edit 4.7 s; 2-image multi-ref 6.1 s | 2048x2048: 25.8 s |
+  | Switch from another image model | ~1 min | ~1 min | ~1.5 min |
+
+  Switching to or from `deepseek` takes ~4-5 min (vLLM reloads). Krea 2 is slower because HSDP gathers its sharded
+  weights over PCIe at every step (it has no tensor parallelism). DeepSeek decodes at ~130 tok/s idle and **45-61
+  tok/s while an image renders** (-54 to -66%), only during the render. The first switch to a model downloads it;
+  Hugging Face's CDN may answer 429 and Podman's restart policy retries.
 - **Notebook:** [`scripts/gpu_models.ipynb`](./scripts/gpu_models.ipynb) shows every model's features (DeepSeek
   thinking modes, reasoning effort, streaming, tools, structured output, prefix cache, 256k context; each image model's
   options, editing and multi-reference; LLM speed during a render). `./development/scripts/gpu_notebook.sh` opens it
