@@ -111,6 +111,9 @@ services:
     environment:
       VLLM_API_BASE: http://vllm-server:8000/v1
       IMAGE_API_BASE: http://image-server:8091/v1
+      # image-server gets a new IP on the podman network whenever it restarts (profile switches): LiteLLM's default
+      # 300 s aiohttp DNS cache kept sending requests to the old address ("Connect call failed") for minutes.
+      AIOHTTP_TTL_DNS_CACHE: "5"
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
     ports:
       - "127.0.0.1:4000:4000"

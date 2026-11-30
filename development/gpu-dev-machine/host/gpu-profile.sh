@@ -104,6 +104,16 @@ release_stale_lock_holders() {  # LOCKFILE
 
 # Every command below that may start or touch containers runs with fd 9 (the stack lock) closed: Podman passes
 # inherited descriptors on to conmon, which would hold the lock for as long as the container lives.
+# "running" means usable through the gateway: one small image through LiteLLM's `image` route (the model loaded
+# can be up while LiteLLM still resolves image-server to its previous address for a few seconds).
+litellm_image_ok() {
+  local key
+  key="$(sed -n 's/^LITELLM_MASTER_KEY=//p' "$STACK_DIR/.env" | head -n1)"
+  printf 'Authorization: Bearer %s\n' "$key" | curl -s --max-time 300 -H @- -H 'Content-Type: application/json' \
+    http://127.0.0.1:4000/v1/images/generations -d '{"model": "image", "prompt": "a small red cube", "n": 1, "size": "256x256"}' 9>&- \
+    | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if (d.get("data") or [{}])[0].get("b64_json") else 1)' 2>/dev/null
+}
+
 apply() {
   mkdir -p "$PROFILE_DIR"
   local req profile
@@ -177,8 +187,16 @@ apply() {
     status ok "$profile" "running (no image model)" finished; return 0
   fi
   if wait_image_ready; then
-    log "[ok] image-server serves '$image'."
-    status ok "$profile" "running" finished; return 0
+    local tries
+    for tries in $(seq 1 18); do
+      if litellm_image_ok; then
+        log "[ok] image-server serves '$image' (test image through LiteLLM)."
+        status ok "$profile" "running" finished; return 0
+      fi
+      sleep 10
+    done
+    log "[error] image-server is up but no image came back through LiteLLM within 3 min."
+    status failed "$profile" "image model up, not reachable through LiteLLM" finished; return 1
   fi
   status failed "$profile" "image-server not ready (see log)" finished; return 1
 }
