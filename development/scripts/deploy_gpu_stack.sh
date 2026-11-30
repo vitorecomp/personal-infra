@@ -705,11 +705,23 @@ install_unit() {  # NAME CONTENT
 }
 install_unit gpu-profile-apply.service "$(printf '%s\n' '[Unit]' 'Description=Apply the GPU deployment profile requested by the switcher UI' \
   '[Service]' 'Type=oneshot' "Environment=DATA_ROOT=${DATA_ROOT} STACK_DIR=${REMOTE_STACK_DIR}" 'ExecStart=/usr/local/bin/gpu-profile apply' \
-  'TimeoutStartSec=5h')"
+  'TimeoutStartSec=5h' \
+  '# Containers this unit (re)starts must outlive it: with the default KillMode=control-group, systemd killed the' \
+  '# conmon of the image-server it had just restarted the moment the oneshot finished (2026-11-30).' \
+  'KillMode=process')"
 install_unit gpu-profile.path "$(printf '%s\n' '[Unit]' 'Description=Watch for GPU profile switch requests from the switcher UI' \
   '[Path]' "PathChanged=${DATA_ROOT}/gpu-profile/request" 'Unit=gpu-profile-apply.service' '' '[Install]' 'WantedBy=multi-user.target')"
 if $units_changed; then sudo systemctl daemon-reload; fi
+sudo systemctl reset-failed gpu-profile-apply.service gpu-profile.path >/dev/null 2>&1 || true
 sudo systemctl enable --now gpu-profile.path >/dev/null 2>&1 || echo "[warn] Could not enable gpu-profile.path (profile switches from the UI will not apply)."
+# A request the applier never handled (it failed, or the VM went down first) is applied once this deploy releases the
+# stack lock: gpu-profile apply waits for it (status "queued").
+req_id_of() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null || true; }
+pending_req="$(req_id_of "${DATA_ROOT}/gpu-profile/request" id)"
+if [[ -n "$pending_req" && "$pending_req" != "$(req_id_of "${DATA_ROOT}/gpu-profile/status.json" request_id)" ]]; then
+  echo "[deploy] A profile switch request was never applied: gpu-profile apply runs once this deploy finishes."
+  sudo systemctl start --no-block gpu-profile-apply.service || true
+fi
 
 if [[ -n "$TUNNEL_KEY_B64" ]]; then
   printf '%s' "$TUNNEL_KEY_B64" | base64 -d | sudo tee "${DATA_ROOT}/reverse-tunnel/id_ed25519" >/dev/null
