@@ -152,7 +152,15 @@ fi
 RESUMING=false
 [[ "$STATE_BUCKET" == "$NEW_BUCKET" ]] && RESUMING=true
 MACHINE="$(state_attr google_compute_instance_template.gpu machine_type)"
-for a in "${DEPLOY_ARGS[@]}"; do [[ "$a" == --machine-type=* ]] && MACHINE="${a#*=}"; done
+for ((i = 0; i < ${#DEPLOY_ARGS[@]}; i++)); do
+  a="${DEPLOY_ARGS[$i]}"; next="${DEPLOY_ARGS[$((i + 1))]:-}"
+  case "$a" in
+    --machine-type=*) MACHINE="${a#*=}" ;;
+    --machine-type) MACHINE="$next" ;;
+    --gpus=4 | --gpus=8) [[ "${a#*=}" == 8 ]] && MACHINE=g4-standard-384 || MACHINE=g4-standard-192 ;;
+    --gpus) [[ "$next" == 8 ]] && MACHINE=g4-standard-384 || MACHINE=g4-standard-192 ;;
+  esac
+done
 MACHINE="${MACHINE:-g4-standard-192}"
 
 target_zones="$(gcloud compute machine-types list --project "$PROJECT" --filter="name=$MACHINE AND zone~^$TO_REGION-" \
@@ -183,7 +191,7 @@ cat <<EOF
   machine type:  $MACHINE, offered in: $target_zones${ZONES:+ (using $ZONES)}
   GPU quotas in $TO_REGION: $gpu_quotas
   cache copy:    $($DO_COPY && echo "yes (everything except runner credentials; boot hook last)" || echo "no (--no-copy)")
-  deploy.sh:     --force-move --region=$TO_REGION${ZONES:+ --zones=$ZONES}${DEPLOY_ARGS[*]:+ ${DEPLOY_ARGS[*]}}
+  deploy.sh:     --force-move --region=$TO_REGION --machine-type=$MACHINE${ZONES:+ --zones=$ZONES}${DEPLOY_ARGS[*]:+ ${DEPLOY_ARGS[*]}}
 The current VM is replaced (the stack goes down until the new VM has resumed it, ~1 h). The old bucket is kept.
 EOF
 if ! $DRY_RUN && ! $ASSUME_YES; then
@@ -245,7 +253,9 @@ run "${TF[@]}" destroy -input=false -auto-approve "${TF_OLD_VARS[@]}" \
   -target=google_compute_subnetwork.subnet -target=google_compute_router_nat.nat -target=google_compute_router.router
 
 # --- 6. Move the MIG -----------------------------------------------------------------------------------------------
-DEPLOY_CMD=("$SCRIPT_DIR/deploy.sh" --provider=gcp --env-file="$ENV_FILE" --project="$PROJECT" --region="$TO_REGION" --force-move)
+# The machine type is passed explicitly: step 5 removed the template from state, so deploy.sh cannot keep it by itself.
+DEPLOY_CMD=("$SCRIPT_DIR/deploy.sh" --provider=gcp --env-file="$ENV_FILE" --project="$PROJECT" --region="$TO_REGION" --force-move
+  --machine-type="$MACHINE")
 [[ -n "$ZONES" ]] && DEPLOY_CMD+=(--zones="$ZONES")
 [[ "$NAME_PREFIX" != "dev-gpu" ]] && DEPLOY_CMD+=(--name-prefix="$NAME_PREFIX")
 run "${DEPLOY_CMD[@]}" "${DEPLOY_ARGS[@]}"

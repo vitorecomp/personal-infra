@@ -173,6 +173,7 @@ Always run `--dry-run` first to verify your resolved `gcloud` account, credentia
 ```bash
 ./development/scripts/deploy.sh --provider=gcp --dry-run
 ./development/scripts/deploy.sh --provider=gcp --no-spot --use-default-vpc --dry-run
+./development/scripts/deploy.sh --provider=gcp --gpus=8 --dry-run
 ./development/scripts/deploy.sh --provider=gcp --region=europe-west2 --zones=europe-west2-b,europe-west2-c --dry-run
 ./development/scripts/deploy.sh --provider=gcp --cycle-regions --loop=5 --dry-run
 ```
@@ -186,6 +187,9 @@ Always run `--dry-run` first to verify your resolved `gcloud` account, credentia
 # Standard (on-demand) GPU VM attached to the existing 'default' VPC
 ./development/scripts/deploy.sh --provider=gcp --no-spot --use-default-vpc
 
+# 8 GPUs instead of 4: g4-standard-384 (8x RTX PRO 6000, 2x the cost); --gpus=4 goes back to g4-standard-192
+./development/scripts/deploy.sh --provider=gcp --gpus=8
+
 # Pin specific zones and/or override the regional GCS cache bucket name
 ./development/scripts/deploy.sh --provider=gcp --region=europe-west2 --zones=europe-west2-b,europe-west2-c --cache-bucket=my-gpu-cache
 
@@ -195,6 +199,14 @@ Always run `--dry-run` first to verify your resolved `gcloud` account, credentia
 # Or cycle through a specific priority list of regions
 ./development/scripts/deploy.sh --provider=gcp --regions=europe-west4,europe-west2,europe-west1,us-central1,us-east4 --loop=5
 ```
+
+**GPU count (`--gpus=4|8`).** `--gpus=8` selects `g4-standard-384` (8x RTX PRO 6000, 768 GB VRAM), `--gpus=4` the default
+`g4-standard-192`; both shapes hold every DeepSeek-V4.1-Flash weight in VRAM, fewer GPUs cannot. Changing it replaces
+the VM (template change; the MIG deletes the old VM first, so the GPU quota only needs the new count). Nothing else
+changes: the new VM restores the cache and its boot hook resumes the stack, and `deploy_gpu_stack.sh` (pipeline and
+boot) counts the GPUs and sets `VLLM_TENSOR_PARALLEL_SIZE` (vLLM `--tensor-parallel-size`) to 8 or 4 in the stack's
+`.env`. Later `deploy.sh` runs keep the deployed machine type unless `--gpus`/`--machine-type` is passed. The 8-GPU
+shape is offered in fewer zones (in asia-northeast1 only `-b`), so Spot stockouts are likelier.
 
 **What `deploy.sh --provider=gcp` handles automatically:**
 1. **Smart Credential Selection (`--adc` / `--gcloud-token`):** Uses `GOOGLE_OAUTH_ACCESS_TOKEN` for standard accounts, and automatically switches to Application Default Credentials (`~/.config/gcloud/application_default_credentials.json`) for `*@google.com` CBA accounts.
@@ -235,7 +247,7 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 
 | Service in [`compose.yml`](./gpu-dev-machine/compose.yml) | GPU VM Port | Local Storage on `/mnt/data` & Regional GCS Cache | Role & Configuration |
 | :--- | :--- | :--- | :--- |
-| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (`--tensor-parallel-size=4`, all weights in VRAM, Engram tables in host RAM, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, `--max-model-len=65536`). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
+| **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, `--max-model-len=65536`). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
 | **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. |
 | **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |

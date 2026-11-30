@@ -53,6 +53,7 @@ STAGE_ON_EXHAUSTION="${STAGE_ON_EXHAUSTION:-true}"
 EXPLICIT_STAGE_FLAG=false
 LOOP_MINUTES="${LOOP_MINUTES:-0}"
 MACHINE_TYPE="${MACHINE_TYPE:-}"
+GPU_COUNT="${GPU_COUNT:-}"
 NAME_PREFIX="${NAME_PREFIX:-}"
 USE_SPOT="${USE_SPOT:-}"
 USE_DEFAULT_VPC="${USE_DEFAULT_VPC:-}"
@@ -106,7 +107,9 @@ GCP / Terraform Options:
   --cache-bucket=NAME           Optional GCS cache bucket name override (default: <project>-<prefix>-cache-<region>)
   --regions=R1,R2,...           Comma-separated regions to cycle through (each spanning all its GPU-capable zones)
   --cycle-regions               Cycle through all GPU-capable regions (spanning all GPU zones per region)
-  --machine-type=TYPE           GPU VM machine type override (default: g4-standard-192)
+  --gpus=4|8                    GPUs per VM: 4 = g4-standard-192 (default), 8 = g4-standard-384 (2x the cost);
+                                the stack sizes vLLM's tensor parallelism to the GPUs it finds, at deploy and boot
+  --machine-type=TYPE           GPU VM machine type override (default: the deployed one, else g4-standard-192)
   --name-prefix=PREFIX          Resource name prefix override (default: dev-gpu)
   --spot                        Provision the GPU VM as a Spot VM with cross-zone failover (default)
   --no-spot, --standard         Provision the GPU VM as a Standard on-demand VM (sets use_spot=false)
@@ -193,6 +196,8 @@ while [[ $# -gt 0 ]]; do
     --cycle-regions) CYCLE_REGIONS="true"; shift ;;
     --machine-type=*) MACHINE_TYPE="${1#*=}"; shift ;;
     --machine-type) require_arg "$1" "${2:-}"; MACHINE_TYPE="$2"; shift 2 ;;
+    --gpus=*) GPU_COUNT="${1#*=}"; shift ;;
+    --gpus) require_arg "$1" "${2:-}"; GPU_COUNT="$2"; shift 2 ;;
     --name-prefix=*) NAME_PREFIX="${1#*=}"; shift ;;
     --name-prefix) require_arg "$1" "${2:-}"; NAME_PREFIX="$2"; shift 2 ;;
     --spot) USE_SPOT="true"; shift ;;
@@ -237,6 +242,25 @@ fi
 if ! [[ "$LOOP_MINUTES" =~ ^[0-9]+$ ]]; then
   echo "[error] --loop expects a non-negative integer number of minutes (got: '$LOOP_MINUTES')" >&2
   exit 1
+fi
+
+# --gpus picks the G4 shape. Every DeepSeek-V4.1-Flash weight must fit in VRAM (~316 GiB), which takes at least four
+# RTX PRO 6000s; deploy_gpu_stack.sh sizes vLLM's tensor parallelism to the GPUs it finds, so no stack change is needed.
+if [[ -n "$GPU_COUNT" ]]; then
+  if [[ "$PROVIDER" != "gcp" ]]; then
+    echo "[error] --gpus selects a GCP machine type; it only applies to --provider=gcp." >&2
+    exit 1
+  fi
+  case "$GPU_COUNT" in
+    4) gpus_machine="g4-standard-192" ;;
+    8) gpus_machine="g4-standard-384" ;;
+    *) echo "[error] --gpus expects 4 or 8 (got: '$GPU_COUNT'): DeepSeek-V4.1-Flash needs at least 4 RTX PRO 6000 GPUs." >&2; exit 1 ;;
+  esac
+  if [[ -n "$MACHINE_TYPE" && "$MACHINE_TYPE" != "$gpus_machine" ]]; then
+    echo "[error] --gpus=$GPU_COUNT selects $gpus_machine, but --machine-type/MACHINE_TYPE is '$MACHINE_TYPE': pass only one." >&2
+    exit 1
+  fi
+  MACHINE_TYPE="$gpus_machine"
 fi
 
 # When looping until live capacity is obtained, default to not stopping early on a
@@ -864,7 +888,9 @@ PY
     echo "[dry-run] Region / Target Zones: $default_region / ${explicit_zones_csv:-all GPU-capable zones in region} (cycle_regions=$CYCLE_REGIONS${REGIONS_LIST:+, regions=$REGIONS_LIST})"
     echo "[dry-run] Provisioning Model:   $provisioning_desc"
     echo "[dry-run] VPC Network:          $vpc_mode_desc"
-    echo "[dry-run] Machine / Prefix:     $effective_machine / $effective_prefix"
+    local machine_note=""
+    [[ -z "$MACHINE_TYPE" && -z "$tfvars_machine" ]] && machine_note=" (default; an existing deployment keeps its machine type)"
+    echo "[dry-run] Machine / Prefix:     ${effective_machine}${machine_note} / $effective_prefix"
     echo "[dry-run] Cache Bucket:         gs://${dry_run_bucket}"
     echo "[dry-run] Runner Bootstrap:     Secret Manager (${effective_prefix}-runner-bootstrap -> ${effective_repo}, auth=${runner_auth_desc})"
     echo "[dry-run] Commands:"
@@ -961,24 +987,25 @@ PY
 
   # Inspect current Terraform state for an existing Regional MIG, legacy Zonal MIG,
   # and any legacy 2-VM resources.
-  local raw_state_json state_mig_region state_mig_name state_mig_zones tainted_rmig_region
+  local raw_state_json state_mig_region state_mig_name state_mig_zones tainted_rmig_region state_machine
   local legacy_zonal_mig_zone tainted_legacy_zonal_mig_zone
   local legacy_gpu_zone legacy_ctrl_zone legacy_data_zone
   raw_state_json="$("${TF[@]}" state pull 2>/dev/null || true)"
   read -r state_mig_region state_mig_name state_mig_zones tainted_rmig_region \
     legacy_zonal_mig_zone tainted_legacy_zonal_mig_zone \
-    legacy_gpu_zone legacy_ctrl_zone legacy_data_zone < <(
+    legacy_gpu_zone legacy_ctrl_zone legacy_data_zone state_machine < <(
     printf '%s' "$raw_state_json" | python3 -c '
 import json, sys
 default_prefix = sys.argv[1]
 try:
     s = json.load(sys.stdin)
 except Exception:
-    print(f"- {default_prefix}-mig - - - - - - -")
+    print(f"- {default_prefix}-mig - - - - - - - -")
     sys.exit(0)
 rmig_region = rmig_zones = tainted_rmig_region = "-"
 legacy_zonal_zone = tainted_legacy_zonal_zone = "-"
 legacy_gpu_zone = legacy_ctrl_zone = legacy_data_zone = "-"
+tmpl_machine = "-"
 mig_name = f"{default_prefix}-mig"
 for r in s.get("resources", []):
     insts = r.get("instances", [])
@@ -1012,13 +1039,23 @@ for r in s.get("resources", []):
         legacy_ctrl_zone = attrs.get("zone") or "-"
     elif rtype == "google_compute_disk" and rname == "gpu_data":
         legacy_data_zone = attrs.get("zone") or "-"
+    elif rtype == "google_compute_instance_template" and rname == "gpu":
+        tmpl_machine = attrs.get("machine_type") or "-"
 print(
     f"{rmig_region} {mig_name} {rmig_zones} {tainted_rmig_region} "
     f"{legacy_zonal_zone} {tainted_legacy_zonal_zone} "
-    f"{legacy_gpu_zone} {legacy_ctrl_zone} {legacy_data_zone}"
+    f"{legacy_gpu_zone} {legacy_ctrl_zone} {legacy_data_zone} {tmpl_machine}"
 )
 ' "$effective_prefix"
   )
+
+  # Keep the deployed machine type unless one was asked for (--gpus, --machine-type, MACHINE_TYPE, terraform.tfvars):
+  # a plain deploy.sh run after `--gpus=8` must not replace the 8-GPU VM with the 4-GPU default.
+  if [[ -z "$MACHINE_TYPE" && -z "$tfvars_machine" && "${state_machine:--}" != "-" && "$state_machine" != "$effective_machine" ]]; then
+    echo "[info] Keeping the deployed machine type ${state_machine} (pass --gpus=4|8 or --machine-type=TYPE to change it)."
+    MACHINE_TYPE="$state_machine"
+    effective_machine="$state_machine"
+  fi
 
   # Clean up any tainted/uncreated MIG state stubs from a failed prior apply so Terraform
   # does not fail refreshing a non-existent MIG or mis-detect it as active.

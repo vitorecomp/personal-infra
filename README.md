@@ -87,6 +87,7 @@ Provisions and configures GPU development workstations across cloud and on-prem 
 ./development/scripts/change_region.sh --to=europe-west4 --dry-run
 ./development/scripts/configure_opencode.sh --dry-run
 ./development/scripts/deploy.sh --provider=gcp --no-spot --use-default-vpc --dry-run
+./development/scripts/deploy.sh --provider=gcp --gpus=8 --dry-run   # 8x RTX PRO 6000 (g4-standard-384); vLLM follows the GPU count
 ./development/scripts/deploy.sh --provider=gcp --region=europe-west2 --zones=europe-west2-b,europe-west2-c --dry-run
 ```
 

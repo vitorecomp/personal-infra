@@ -83,7 +83,7 @@ personal-infra/
 │   │   ├── azure/                          # (Planned) Azure GPU VM infrastructure
 │   │   └── on-prem/                        # (Planned) On-prem GPU host configuration
 │   └── scripts/
-│       ├── deploy.sh                       # Unified machine provisioning entrypoint across GCP, Azure, and on-prem (--spot/--no-spot, --use-default-vpc, --zones, --cache-bucket, --loop, --cycle-regions)
+│       ├── deploy.sh                       # Unified machine provisioning entrypoint across GCP, Azure, and on-prem (--gpus=4|8, --spot/--no-spot, --use-default-vpc, --zones, --cache-bucket, --loop, --cycle-regions)
 │       ├── setup.sh                        # Syncs `development/.env` to GitHub via `gh` (zero-SSH on GCP incl. Regional MIG `--status`; SSH runner setup for azure/on-prem)
 │       ├── change_region.sh                # Moves the Regional MIG + its regional cache bucket to another region, copying the cache (boot hook last)
 │       ├── configure_opencode.sh           # Points local OpenCode at the gateway (ssh -L :4000; key in a 0600 file referenced as {file:...})
@@ -158,6 +158,7 @@ terraform -chdir=cloud/infra/envs/gcp-taiga init -backend=false && terraform -ch
 terraform -chdir=development/infra/gcp init -backend=false && terraform -chdir=development/infra/gcp validate
 ./development/scripts/deploy.sh --provider=gcp --loop=5 --dry-run
 ./development/scripts/deploy.sh --provider=gcp --no-spot --use-default-vpc --dry-run
+./development/scripts/deploy.sh --provider=gcp --gpus=8 --dry-run   # g4-standard-384; the stack sets vLLM's TP from the GPU count; later runs keep the deployed machine type
 ./development/scripts/deploy.sh --provider=gcp --region=europe-west2 --zones=europe-west2-b,europe-west2-c --dry-run
 ./development/scripts/setup.sh --provider=gcp --dry-run
 ./development/scripts/setup.sh --provider=gcp --status --dry-run
