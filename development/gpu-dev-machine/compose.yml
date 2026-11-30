@@ -55,6 +55,9 @@ services:
       # 0.95 leaves ~6.9 GiB/GPU of KV cache (~0.51 GiB per 65k-token request): enough for --max-num-seqs=8 at full length.
       - '--engram-config={"cpu_offload": true, "use_thp": true}'
       - --gpu-memory-utilization=0.95
+      # Text only (LiteLLM, OpenCode and the harness send no images): the vision encoder is not loaded and its encoder
+      # cache is not profiled, which returns that VRAM to the KV cache.
+      - --language-model-only
       - --max-model-len=65536
       - --kv-cache-dtype=fp8
       - --max-num-seqs=8
