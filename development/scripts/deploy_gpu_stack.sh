@@ -837,8 +837,19 @@ PY
     sudo podman logs --tail 4000 vllm-server 2>&1 | python3 -c "$VLLM_EXC_FILTER" \
       | sed -E 's#gs://[^/[:space:]]+#gs://<cache-bucket>#g' || true
   }
+  inspect_failures=0
   while [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8000/health 2>/dev/null)" != "200" ]]; do
-    info="$(sudo podman inspect -f '{{.State.Status}} {{.RestartCount}}' vllm-server 2>/dev/null || echo "missing ?")"
+    # `podman inspect` can fail once while vLLM is busy (it did right after loading, with vLLM healthy seconds later):
+    # only a container that stays unreadable for three checks in a row counts as gone. A readable container in another
+    # state, or with more restarts, still fails at once.
+    if info="$(sudo podman inspect -f '{{.State.Status}} {{.RestartCount}}' vllm-server 2>/dev/null)"; then
+      inspect_failures=0
+    elif (( ++inspect_failures < 3 )); then
+      sleep 20
+      continue
+    else
+      info="missing ?"
+    fi
     if [[ "$info" != "running ${restarts0}" ]]; then
       echo "[error] vllm-server stopped or restarted while starting (state/restarts: ${info}, was running ${restarts0})." >&2
       vllm_diag >&2
