@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU profiles</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e6e8ec; --mute:#9aa3b2; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --acc:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:15px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card.active { border-color:var(--acc); }
+  .card h3 { margin:0 0 6px; font-size:15px; } .card p { margin:0 0 10px; color:var(--mute); font-size:13px; }
+  button { background:var(--acc); color:#0b0d12; border:0; border-radius:6px; padding:7px 12px; font-weight:600; cursor:pointer; }
+  button:disabled { background:var(--line); color:var(--mute); cursor:not-allowed; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); margin-right:6px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:3px 0 8px; }
+  .bar > div { height:100%; background:var(--acc); }
+  pre { background:#0b0d12; border:1px solid var(--line); border-radius:8px; padding:10px; max-height:220px; overflow:auto; font-size:12px; white-space:pre-wrap; }
+  label { display:block; color:var(--mute); font-size:12px; margin:8px 0 3px; }
+  input, textarea, select { width:100%; background:#0b0d12; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px; font:inherit; }
+  textarea { min-height:70px; } .grid4 { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+  #images img { max-width:100%; border-radius:8px; margin-top:10px; border:1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <h1>GPU dev machine: deployment profile</h1>
+  <div id="summary" style="color:var(--mute);margin-bottom:16px">Loading…</div>
+
+  <h2>Profiles <span style="font-weight:400">(switching to or from "DeepSeek only" restarts vLLM, ~1–5 min; between image models only the image server restarts)</span></h2>
+  <div class="row" id="profiles"></div>
+
+  <div class="row">
+    <div class="card"><h2>Last switch</h2><div id="status"></div><pre id="log"></pre></div>
+    <div class="card"><h2>GPU memory</h2><div id="gpus"></div></div>
+  </div>
+
+  <div class="card" id="imagecard">
+    <h2>Generate an image <span id="imgmodel" style="font-weight:400"></span></h2>
+    <label>Prompt</label><textarea id="prompt">A cozy reading nook with a large window, rain outside, warm lamp light, a cat asleep on a stack of books</textarea>
+    <div class="grid4">
+      <div><label>Size</label><select id="size"><option>1024x1024</option><option>1280x720</option><option>720x1280</option><option>1536x1024</option><option>2048x2048</option></select></div>
+      <div><label>Seed (blank = random)</label><input id="seed" type="number"></div>
+      <div><label>Steps (blank = model default)</label><input id="steps" type="number"></div>
+      <div><label>Guidance (blank = default)</label><input id="guidance" type="number" step="0.1"></div>
+    </div>
+    <label>Negative prompt (models with CFG only)</label><input id="negative">
+    <div style="margin-top:10px"><button id="gen">Generate</button> <span id="genmsg" style="color:var(--mute)"></span></div>
+    <div id="images"></div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let S = null;
+const cls = (b) => b === true ? "ok" : b === false ? "bad" : "warn";
+const word = (b) => b === true ? "healthy" : b === false ? "down" : "n/a";
+async function refresh() {
+  try { S = await (await fetch("/api/state")).json(); } catch (e) { $("summary").textContent = "switcher unreachable"; return; }
+  const st = S.status || {}, busy = ["queued","waiting","applying"].includes(st.state);
+  $("summary").innerHTML = `Active: <b>${label(S.effective)}</b>` + (S.active !== S.effective ? ` <span class="warn">(requested ${label(S.active)})</span>` : "") +
+    ` · ${S.gpu_count || "?"} GPUs · <span class="pill ${cls(S.health.vllm)}">vLLM ${word(S.health.vllm)}</span>` +
+    (S.image_model ? `<span class="pill ${cls(S.health.image_server)}">image server ${word(S.health.image_server)}</span>` : "");
+  $("profiles").innerHTML = S.profiles.map(p => {
+    const tooFew = S.gpu_count && S.gpu_count < p.min_gpus, cur = p.id === S.effective;
+    return `<div class="card ${cur ? "active" : ""}"><h3>${p.label}</h3><p>${p.description}${tooFew ? `<br><span class="warn">needs ${p.min_gpus} GPUs</span>` : ""}</p>
+      <button ${cur || busy || tooFew ? "disabled" : ""} onclick="switchTo('${p.id}')">${cur ? "Running" : "Switch"}</button></div>`;
+  }).join("");
+  const stClass = st.state === "ok" ? "ok" : st.state === "failed" ? "bad" : "warn";
+  $("status").innerHTML = `<span class="pill ${stClass}">${st.state || "unknown"}</span> ${st.profile ? label(st.profile) : ""} ${st.message ? "· " + st.message : ""}` +
+    (st.started ? `<div style="color:var(--mute);font-size:12px">started ${st.started}${st.finished ? " · finished " + st.finished : ""}</div>` : "");
+  $("log").textContent = (st.log || []).join("\n") || "—";
+  $("gpus").innerHTML = (S.gpus || []).map(g => `<div style="font-size:12px">GPU ${g.index}: ${(g.used_mib/1024).toFixed(1)} / ${(g.total_mib/1024).toFixed(0)} GiB · ${g.util_pct}% busy</div>
+    <div class="bar"><div style="width:${(100*g.used_mib/g.total_mib).toFixed(0)}%"></div></div>`).join("") || "nvidia-smi unavailable";
+  $("imgmodel").textContent = S.image_model ? `(${S.image_model.name}: ${S.image_model.model})` : "(no image model in this profile)";
+  $("gen").disabled = !S.image_model || S.health.image_server !== true;
+}
+function label(id) { const p = S && S.profiles.find(x => x.id === id); return p ? p.label : id; }
+async function switchTo(id) {
+  if (!confirm(`Switch to "${label(id)}"? Requests in flight are cut and the affected server reloads.`)) return;
+  const r = await fetch("/api/profile", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({profile:id})});
+  if (!r.ok) alert((await r.json()).error || r.statusText);
+  refresh();
+}
+$("gen").onclick = async () => {
+  const body = {prompt:$("prompt").value, size:$("size").value, seed:$("seed").value ? +$("seed").value : null,
+    num_inference_steps:$("steps").value ? +$("steps").value : null, guidance_scale:$("guidance").value ? +$("guidance").value : null,
+    negative_prompt:$("negative").value || null};
+  $("gen").disabled = true; $("genmsg").textContent = "generating…";
+  try {
+    const r = await fetch("/api/image", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const d = await r.json();
+    if (!r.ok) { $("genmsg").innerHTML = `<span class="bad">${(d.error || r.statusText).slice(0, 300)}</span>`; return; }
+    $("genmsg").textContent = `done in ${d.seconds}s`;
+    $("images").innerHTML = d.images.map(b => `<img src="data:image/png;base64,${b}">`).join("");
+  } finally { $("gen").disabled = false; }
+};
+refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

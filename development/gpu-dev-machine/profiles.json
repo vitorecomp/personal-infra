@@ -1,0 +1,65 @@
+{
+  "_comment": "GPU dev machine deployment profiles (switcher UI). vllm_gpu_memory_utilization -> vLLM --gpu-memory-utilization; image -> what image-server (vllm-omni) serves on the GPU memory vLLM leaves free, under the LiteLLM names `image` and image.name. Profiles with an image model need 8 GPUs (4 GPUs have no spare memory). Changing vLLM's share restarts vLLM; switching between image models restarts only image-server. image.args are vllm-omni flags (v0.34.0, verified in its source): Qwen-Image-2.1 shards its DiT and text encoder with TP; FLUX.2-klein shards the DiT with TP but copies its 16 GB text encoder to every rank; Krea 2 has no TP (ReplicatedLinear), only HSDP. TP over PCIe all-reduces every layer, so 4 ranks rather than 8. Server-side defaults fix vllm-omni's own: klein would run 50 steps (it is a 4-step distilled model), Krea 2 Turbo 28 (8).",
+  "default": "deepseek",
+  "profiles": {
+    "deepseek": {
+      "label": "DeepSeek only",
+      "description": "DeepSeek-V4.1-Flash with the largest prompt cache (vLLM uses 95% of every GPU).",
+      "min_gpus": 4,
+      "vllm_gpu_memory_utilization": 0.95,
+      "image": null
+    },
+    "deepseek-qwen-image": {
+      "label": "DeepSeek + Qwen-Image-2.1-Turbo",
+      "description": "Fast text-to-image (few steps, strong text rendering) next to DeepSeek; vLLM at 70%. Non-commercial license.",
+      "min_gpus": 8,
+      "vllm_gpu_memory_utilization": 0.7,
+      "image": {
+        "name": "qwen-image",
+        "model": "Qwen/Qwen-Image-2.1-Turbo",
+        "args": [
+          "--tensor-parallel-size",
+          "4",
+          "--text-encoder-tp-size",
+          "4",
+          "--vae-use-tiling"
+        ]
+      }
+    },
+    "deepseek-flux2-klein-9b": {
+      "label": "DeepSeek + FLUX.2-klein-9B",
+      "description": "Text-to-image and image editing / multi-reference next to DeepSeek; vLLM at 70%. Non-commercial license.",
+      "min_gpus": 8,
+      "vllm_gpu_memory_utilization": 0.7,
+      "image": {
+        "name": "flux2-klein-9b",
+        "model": "black-forest-labs/FLUX.2-klein-9B",
+        "args": [
+          "--tensor-parallel-size",
+          "4",
+          "--vae-use-tiling",
+          "--default-sampling-params",
+          "{\"0\": {\"num_inference_steps\": 4}}"
+        ]
+      }
+    },
+    "deepseek-krea2-turbo": {
+      "label": "DeepSeek + Krea 2 Turbo",
+      "description": "12B aesthetic text-to-image (8 steps, up to 2048x2048) next to DeepSeek; vLLM at 70%. Krea community license.",
+      "min_gpus": 8,
+      "vllm_gpu_memory_utilization": 0.7,
+      "image": {
+        "name": "krea-2",
+        "model": "krea/Krea-2-Turbo",
+        "args": [
+          "--use-hsdp",
+          "--hsdp-shard-size",
+          "8",
+          "--vae-use-tiling",
+          "--default-sampling-params",
+          "{\"0\": {\"num_inference_steps\": 8, \"guidance_scale\": 0.0}}"
+        ]
+      }
+    }
+  }
+}

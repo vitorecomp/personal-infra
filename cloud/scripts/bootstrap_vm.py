@@ -60,7 +60,7 @@ SSHD_DROPIN = (
 # `ssh -L` through it) and never exposed to the internet. The Match block ends with `Match all` because Ubuntu
 # includes sshd_config.d/*.conf at the top of sshd_config.
 DEFAULT_TUNNEL_USER = "tunnel"
-DEFAULT_TUNNEL_LISTENS = ("127.0.0.1:4000", "127.0.0.1:3080")
+DEFAULT_TUNNEL_LISTENS = ("127.0.0.1:4000", "127.0.0.1:3080", "127.0.0.1:3090")  # LiteLLM, harness, GPU profile switcher
 TUNNEL_SSHD_DROPIN_PATH = "/etc/ssh/sshd_config.d/99-personal-infra-tunnel.conf"
 TUNNEL_SSHD_DROPIN = (
     "# Managed by personal-infra cloud/scripts/bootstrap_vm.py: reverse tunnels from the GPU machine\n"

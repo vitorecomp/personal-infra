@@ -13,6 +13,42 @@ model_list:
       api_key: "placeholder-unused" # vLLM runs without --api-key on the private podman network
       timeout: 1800
 
+  # Image models (image-server, vllm-omni): whichever the active deployment profile loads. `image` always reaches it
+  # (it sends model "auto", which vllm-omni maps to the loaded model); the per-model names only work while that model
+  # is loaded (vllm-omni answers 400 "Model mismatch" otherwise).
+  # Provider `openai/`: with drop_params, LiteLLM keeps only OpenAI's image parameters at the top level, so diffusion
+  # settings (seed, num_inference_steps, guidance_scale, true_cfg_scale, negative_prompt, ...) go in `extra_body`,
+  # which LiteLLM forwards and the OpenAI SDK merges into the request body vllm-omni receives.
+  - model_name: image
+    litellm_params: &image_route
+      model: openai/auto
+      api_base: os.environ/IMAGE_API_BASE
+      api_key: "placeholder-unused" # vllm-omni runs without --api-key on the private podman network
+      timeout: 900
+    model_info:
+      mode: image_generation
+
+  - model_name: qwen-image
+    litellm_params:
+      <<: *image_route
+      model: openai/qwen-image
+    model_info:
+      mode: image_generation
+
+  - model_name: flux2-klein-9b
+    litellm_params:
+      <<: *image_route
+      model: openai/flux2-klein-9b
+    model_info:
+      mode: image_generation
+
+  - model_name: krea-2
+    litellm_params:
+      <<: *image_route
+      model: openai/krea-2
+    model_info:
+      mode: image_generation
+
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 

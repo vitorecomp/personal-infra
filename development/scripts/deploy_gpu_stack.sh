@@ -168,7 +168,7 @@ ENV_KEYS_PRESENT=()
 for key in \
   LITELLM_MASTER_KEY HF_TOKEN \
   TUNNEL_SSH_HOST TUNNEL_SSH_PORT TUNNEL_SSH_USER TUNNEL_BIND_ADDRESS \
-  REMOTE_LITELLM_PORT REMOTE_HARNESS_PORT \
+  REMOTE_LITELLM_PORT REMOTE_HARNESS_PORT REMOTE_SWITCHER_PORT \
   LITELLM_TUNNEL_SSH_HOST LITELLM_TUNNEL_SSH_PORT LITELLM_TUNNEL_SSH_USER \
   HARNESS_TUNNEL_SSH_HOST HARNESS_TUNNEL_SSH_PORT HARNESS_TUNNEL_SSH_USER; do
   if [[ -n "${!key:-}" ]]; then
@@ -176,9 +176,9 @@ for key in \
   fi
 done
 
-SERVICES_TO_START=(vllm-server litellm deepseek-harness)
+SERVICES_TO_START=(vllm-server litellm deepseek-harness image-server gpu-switcher)
 if [[ "$ENABLE_TUNNELS" == "true" ]]; then
-  SERVICES_TO_START+=(litellm-tunnel deepseek-harness-tunnel log-shipper)
+  SERVICES_TO_START+=(litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper)
 fi
 
 if $DRY_RUN; then
@@ -193,6 +193,7 @@ if $DRY_RUN; then
   echo "[dry-run] Step 2: Wait for the VM startup script$($RESUME || echo ' and a running boot hook'); restore reverse-tunnel/, deepseek-harness/, vllm-cache/, huggingface/ from the GCS cache into empty targets"
   echo "[dry-run] Step 3: Ensure Podman, podman-compose, NVIDIA driver + CDI (/etc/cdi/nvidia.yaml), persistent journal, gpu-gcs-sync timer, /mnt/data storage"
   $RESUME || echo "[dry-run] Step 4: Sync stack files (+ this script under .deploy/) to $REMOTE_STACK_DIR and write mode-0600 .env + tunnel key"
+  echo "[dry-run] Step 5b: Deployment profile from ${DATA_ROOT}/gpu-profile/active (switcher UI; default from profiles.json, 8-GPU profiles fall back on 4 GPUs) -> VLLM_GPU_MEMORY_UTILIZATION in .env + gpu-profile/effective for image-server; install gpu-profile + gpu-profile.path"
   echo "[dry-run] Step 5a: Count GPUs (nvidia-smi -L) and set VLLM_TENSOR_PARALLEL_SIZE / VLLM_MAX_MODEL_LEN in .env: 8 / 262144 (>= 8 GPUs) or 4 / 65536 (>= 4); fewer than 4 fails"
   echo "[dry-run] Step 5: sudo TMPDIR=$DATA_ROOT/containers/tmp podman-compose -f compose.yml up -d --build ${SERVICES_TO_START[*]}"
   echo "[dry-run] Step 6: sudo /usr/local/bin/gpu-gcs-sync --fast (persist stack files + .env to the GCS cache; output redacted)"
@@ -283,6 +284,7 @@ gcs_restore() {
 }
 if [[ -n "$CACHE_BUCKET" ]] && command -v gcloud >/dev/null 2>&1; then
   gcs_restore reverse-tunnel "${DATA_ROOT}/reverse-tunnel" || true
+  gcs_restore gpu-profile "${DATA_ROOT}/gpu-profile" || true   # the switcher's profile choice (gpu-profile/active)
   if gcs_restore deepseek-harness "${DATA_ROOT}/deepseek-harness"; then
     sudo chown -R 1000:1000 "${DATA_ROOT}/deepseek-harness/dsh-home" "${DATA_ROOT}/deepseek-harness/workspace" 2>/dev/null || true
   fi
@@ -329,6 +331,9 @@ sudo mkdir -p \
   "${DATA_ROOT}/reverse-tunnel/state/litellm" \
   "${DATA_ROOT}/reverse-tunnel/state/harness" \
   "${DATA_ROOT}/reverse-tunnel/state/logs" \
+  "${DATA_ROOT}/reverse-tunnel/state/switcher" \
+  "${DATA_ROOT}/vllm-cache/image-server" \
+  "${DATA_ROOT}/gpu-profile" \
   "${REMOTE_STACK_DIR}/.deploy"
 sudo chmod 0700 "${DATA_ROOT}/reverse-tunnel"
 # Directories only (like the VM startup-script): the containers' users must be able to create files in these bind
@@ -337,7 +342,7 @@ sudo chmod 0700 "${DATA_ROOT}/reverse-tunnel"
 sudo chmod 1777 \
   "${DATA_ROOT}/deepseek-harness" "${DATA_ROOT}/deepseek-harness/dsh-home" "${DATA_ROOT}/deepseek-harness/workspace" \
   "${DATA_ROOT}/reverse-tunnel/state" "${DATA_ROOT}/reverse-tunnel/state/litellm" "${DATA_ROOT}/reverse-tunnel/state/harness" \
-  "${DATA_ROOT}/reverse-tunnel/state/logs"
+  "${DATA_ROOT}/reverse-tunnel/state/logs" "${DATA_ROOT}/reverse-tunnel/state/switcher"
 # Repair files the old recursive chmod opened up: the harness state (credentials, sessions) is owner-only.
 sudo find "${DATA_ROOT}/deepseek-harness/dsh-home" -type f -perm /1077 -exec chmod go-rwx,-t {} + 2>/dev/null || true
 [[ -f "${DATA_ROOT}/deepseek-harness/dsh-home/.credentials.yaml" ]] && sudo chmod 0600 "${DATA_ROOT}/deepseek-harness/dsh-home/.credentials.yaml"
@@ -385,7 +390,7 @@ fi
 if sudo podman network exists gpu-dev-net 2>/dev/null && \
    [[ "$(sudo podman network inspect gpu-dev-net --format '{{.DNSEnabled}}' 2>/dev/null)" != "true" ]]; then
   echo "[bootstrap] Recreating the stack on the netavark backend (gpu-dev-net had no DNS)..."
-  for c in deepseek-harness-tunnel litellm-tunnel deepseek-harness litellm vllm-server ray-server; do
+  for c in switcher-tunnel gpu-switcher image-server deepseek-harness-tunnel litellm-tunnel deepseek-harness litellm vllm-server ray-server; do
     sudo timeout 300 podman rm -f -t 10 "$c" >/dev/null 2>&1 || true
   done
   sudo podman network rm -f gpu-dev-net >/dev/null 2>&1 || true
@@ -452,6 +457,10 @@ fail=0
       sync_dir "/mnt/data/$d" "$d" -c || rc=1
     fi
   done
+  # Only the switcher's profile choice is state worth keeping (status/log/request/lock are per-VM).
+  if [[ -s /mnt/data/gpu-profile/active ]]; then
+    sync_dir /mnt/data/gpu-profile gpu-profile -c --exclude='^(?!active$).*' || rc=1
+  fi
   exit "$rc"
 ) 9>/run/gpu-gcs-sync.lock || fail=1
 if [[ "$FAST_MODE" == "true" ]]; then
@@ -590,6 +599,7 @@ TUNNEL_KNOWN_HOSTS_FILE=${DATA_ROOT}/reverse-tunnel/known_hosts
 TUNNEL_BIND_ADDRESS=${TUNNEL_BIND_ADDRESS:-127.0.0.1}
 REMOTE_LITELLM_PORT=${REMOTE_LITELLM_PORT:-4000}
 REMOTE_HARNESS_PORT=${REMOTE_HARNESS_PORT:-3080}
+REMOTE_SWITCHER_PORT=${REMOTE_SWITCHER_PORT:-3090}
 LITELLM_TUNNEL_SSH_HOST=${LITELLM_TUNNEL_SSH_HOST:-${TUNNEL_SSH_HOST:-}}
 LITELLM_TUNNEL_SSH_PORT=${LITELLM_TUNNEL_SSH_PORT:-${TUNNEL_SSH_PORT:-22}}
 LITELLM_TUNNEL_SSH_USER=${LITELLM_TUNNEL_SSH_USER:-${TUNNEL_SSH_USER:-}}
@@ -623,8 +633,21 @@ fi
   printf 'ENV_B64=%q\n' "$ENV_B64"
   printf 'TUNNEL_KEY_B64=%q\n' "$TUNNEL_KEY_B64"
   printf 'TUNNEL_KH_B64=%q\n' "$TUNNEL_KH_B64"
+  printf 'GPU_STACK_LOCK_HELD=%q\n' "${GPU_STACK_LOCK_HELD:-}"
   cat <<'DEPLOY_EOF'
 set -euo pipefail
+
+# One stack operation at a time: pipeline deploys, the boot hook's resume and switcher profile changes all take this
+# lock (`gpu-profile apply` already holds it when it re-runs this script, and says so with GPU_STACK_LOCK_HELD=1).
+sudo install -d -m 0755 "${DATA_ROOT}/gpu-profile"
+[[ -e "${DATA_ROOT}/gpu-profile/.lock" ]] || sudo install -m 0666 /dev/null "${DATA_ROOT}/gpu-profile/.lock"
+if [[ -z "${GPU_STACK_LOCK_HELD:-}" ]]; then
+  exec 8>>"${DATA_ROOT}/gpu-profile/.lock"
+  if ! flock -n 8; then
+    echo "[deploy] Waiting for a profile switch from the switcher UI to finish..."
+    flock -w 10800 8 || { echo "[error] The stack stayed locked for 3 h (profile switch stuck?)." >&2; exit 1; }
+  fi
+fi
 
 umask 077
 if [[ -n "$ENV_B64" ]]; then
@@ -647,6 +670,47 @@ sed -i -E '/^VLLM_(TENSOR_PARALLEL_SIZE|MAX_MODEL_LEN)=/d' "${REMOTE_STACK_DIR}/
 printf 'VLLM_TENSOR_PARALLEL_SIZE=%s\nVLLM_MAX_MODEL_LEN=%s\n' "$tp_size" "$max_len" >> "${REMOTE_STACK_DIR}/.env"
 echo "[deploy] ${gpu_count} GPUs: vLLM tensor parallel size ${tp_size}, context window ${max_len} tokens."
 
+# Deployment profile (switcher UI, profiles.json): the choice in gpu-profile/active (restored from the GCS cache on a
+# fresh VM) sets vLLM's memory share and which image model image-server loads; a profile that needs more GPUs than
+# this VM has falls back to the default. image-server reads gpu-profile/effective when it starts.
+active_profile="$(cat "${DATA_ROOT}/gpu-profile/active" 2>/dev/null || true)"
+read -r eff_profile vllm_util eff_image <<<"$(python3 - "${REMOTE_STACK_DIR}/profiles.json" "$active_profile" "${gpu_count:-0}" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1])); want = sys.argv[2]; gpus = int(sys.argv[3] or 0)
+pid = want if want in cfg["profiles"] else cfg["default"]
+if cfg["profiles"][pid].get("min_gpus", 1) > gpus:
+    pid = cfg["default"]
+p = cfg["profiles"][pid]
+print(pid, p["vllm_gpu_memory_utilization"], (p.get("image") or {}).get("name") or "-")
+PY
+)"
+if [[ -n "$active_profile" && "$active_profile" != "$eff_profile" ]]; then
+  echo "[warn] Profile '${active_profile}' is not available on this VM (${gpu_count} GPUs or unknown); running '${eff_profile}'."
+fi
+echo "$eff_profile" | sudo tee "${DATA_ROOT}/gpu-profile/effective" >/dev/null
+sudo chmod 0644 "${DATA_ROOT}/gpu-profile/effective"
+sed -i -E '/^VLLM_GPU_MEMORY_UTILIZATION=/d' "${REMOTE_STACK_DIR}/.env"
+printf 'VLLM_GPU_MEMORY_UTILIZATION=%s\n' "$vllm_util" >> "${REMOTE_STACK_DIR}/.env"
+echo "[deploy] Profile '${eff_profile}': vLLM memory share ${vllm_util}, image model: $([[ "$eff_image" == "-" ]] && echo none || echo "$eff_image")."
+
+# Applier for switcher requests: gpu-profile.path watches gpu-profile/request (written by the switcher container) and
+# starts gpu-profile-apply.service. Unit files are rewritten only when they change.
+sudo install -m 0755 "${REMOTE_STACK_DIR}/host/gpu-profile.sh" /usr/local/bin/gpu-profile
+units_changed=false
+install_unit() {  # NAME CONTENT
+  if [[ "$(cat "/etc/systemd/system/$1" 2>/dev/null)" != "$2" ]]; then
+    printf '%s\n' "$2" | sudo tee "/etc/systemd/system/$1" >/dev/null
+    units_changed=true
+  fi
+}
+install_unit gpu-profile-apply.service "$(printf '%s\n' '[Unit]' 'Description=Apply the GPU deployment profile requested by the switcher UI' \
+  '[Service]' 'Type=oneshot' "Environment=DATA_ROOT=${DATA_ROOT} STACK_DIR=${REMOTE_STACK_DIR}" 'ExecStart=/usr/local/bin/gpu-profile apply' \
+  'TimeoutStartSec=5h')"
+install_unit gpu-profile.path "$(printf '%s\n' '[Unit]' 'Description=Watch for GPU profile switch requests from the switcher UI' \
+  '[Path]' "PathChanged=${DATA_ROOT}/gpu-profile/request" 'Unit=gpu-profile-apply.service' '' '[Install]' 'WantedBy=multi-user.target')"
+if $units_changed; then sudo systemctl daemon-reload; fi
+sudo systemctl enable --now gpu-profile.path >/dev/null 2>&1 || echo "[warn] Could not enable gpu-profile.path (profile switches from the UI will not apply)."
+
 if [[ -n "$TUNNEL_KEY_B64" ]]; then
   printf '%s' "$TUNNEL_KEY_B64" | base64 -d | sudo tee "${DATA_ROOT}/reverse-tunnel/id_ed25519" >/dev/null
   sudo chmod 0644 "${DATA_ROOT}/reverse-tunnel/id_ed25519"
@@ -664,15 +728,15 @@ cd "${REMOTE_STACK_DIR}"
 # The model server used to be the Ray Serve `ray-server` container; make sure a leftover one cannot hold
 # the GPUs or port 8000.
 sudo podman rm -f ray-server >/dev/null 2>&1 || true
-expected=(vllm-server litellm deepseek-harness)
+expected=(vllm-server litellm deepseek-harness image-server gpu-switcher)
 compose_services=()   # empty = every service in compose.yml
 if [[ "$ENABLE_TUNNELS" == "true" ]]; then
-  expected+=(litellm-tunnel deepseek-harness-tunnel log-shipper)
-  echo "[deploy] Building and starting all 6 services (reverse SSH tunnels + log-shipper included) with podman-compose..."
+  expected+=(litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper)
+  echo "[deploy] Building and starting all ${#expected[@]} services (reverse SSH tunnels + log-shipper included) with podman-compose..."
 else
-  echo "[deploy] Reverse tunnels disabled; starting vllm-server, litellm, and deepseek-harness..."
-  sudo podman rm -f litellm-tunnel deepseek-harness-tunnel log-shipper >/dev/null 2>&1 || true
-  compose_services=(vllm-server litellm deepseek-harness)
+  echo "[deploy] Reverse tunnels disabled; starting ${expected[*]}..."
+  sudo podman rm -f litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper >/dev/null 2>&1 || true
+  compose_services=("${expected[@]}")
 fi
 compose_up() { sudo env TMPDIR="${DATA_ROOT}/containers/tmp" podman-compose -f compose.yml up -d --build "${compose_services[@]}"; }
 not_running_list() {
@@ -694,7 +758,7 @@ config_hashes() {
 # memory (28 min while the disk was saturated by the download), longer than podman waits.
 teardown_stack() {
   local name state
-  for name in "${expected[@]}" litellm-tunnel deepseek-harness-tunnel log-shipper; do
+  for name in "${expected[@]}" litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper; do
     sudo timeout 120 podman stop -t 30 "$name" >/dev/null 2>&1 || true
   done
   for _ in $(seq 1 120); do
@@ -703,7 +767,7 @@ teardown_stack() {
     echo "[deploy] Waiting for containers to stop: ${state}"
     sleep 15
   done
-  for name in "${expected[@]}" litellm-tunnel deepseek-harness-tunnel log-shipper; do
+  for name in "${expected[@]}" litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper; do
     sudo podman rm -f "$name" >/dev/null 2>&1 || true
   done
 }
@@ -766,6 +830,16 @@ if [[ "$(config_hashes | wc -l)" -ne 1 ]]; then
   exit 1
 fi
 echo "[ok] All ${#expected[@]} containers are running the current compose.yml (vllm-server may still be loading the model; see its healthcheck)."
+# image-server's model and flags come from profiles.json and its entrypoint, mounted files that are not part of the
+# compose config hash: restart it (only it) when they or the effective profile changed since it was started.
+image_spec="$(cat profiles.json image-server/entrypoint.sh image-server/health.sh "${DATA_ROOT}/gpu-profile/effective" 2>/dev/null | sha256sum | cut -c1-16)"
+if [[ "$(sudo cat "${DATA_ROOT}/gpu-profile/.image-spec" 2>/dev/null)" != "$image_spec" ]]; then
+  if [[ -n "$(sudo cat "${DATA_ROOT}/gpu-profile/.image-spec" 2>/dev/null)" ]]; then
+    echo "[deploy] image-server's profile/flags changed: restarting image-server only."
+    sudo timeout 120 podman restart --time 30 image-server >/dev/null 2>&1 || echo "[warn] Could not restart image-server."
+  fi
+  echo "$image_spec" | sudo tee "${DATA_ROOT}/gpu-profile/.image-spec" >/dev/null
+fi
 echo "[deploy] vllm-server image: $(sudo podman inspect -f '{{.ImageName}}' vllm-server 2>/dev/null)"
 
 # A tunnel that cannot connect still looks "running" for a moment: autossh exits when the first ssh attempt
@@ -773,7 +847,7 @@ echo "[deploy] vllm-server image: $(sudo podman inspect -f '{{.ImageName}}' vllm
 if [[ "$ENABLE_TUNNELS" == "true" ]]; then
   sleep 45
   bad_tunnels=()
-  for name in litellm-tunnel deepseek-harness-tunnel; do
+  for name in litellm-tunnel deepseek-harness-tunnel switcher-tunnel; do
     info="$(sudo podman inspect -f '{{.State.Status}} {{.RestartCount}}' "$name" 2>/dev/null || echo "missing ?")"
     echo "[deploy] ${name}: state/restarts = ${info}; last log lines:"
     sudo podman logs --tail 5 "$name" 2>&1 | sed 's/^/    /' || true
@@ -960,6 +1034,37 @@ if [[ "${WAIT_FOR_MODEL,,}" =~ ^(1|true|yes|on)$ ]]; then
     echo "[error] DeepSeek Harness could not answer through its default model; last output (tokens redacted):" >&2
     sed -E 's#[A-Za-z0-9_+/=-]{24,}#<redacted>#g' <<<"$dsh_out" | cut -c1-300 >&2
     exit 1
+  fi
+fi
+
+# Image model of the profile: not fatal (the LLM path is what the boot hook protects); the switcher UI shows it too.
+if [[ "${WAIT_FOR_MODEL,,}" =~ ^(1|true|yes|on)$ && "$eff_image" != "-" ]]; then
+  img_started=$SECONDS; img_ready=false
+  echo "[deploy] Waiting for image-server to load '${eff_image}' (the first use downloads it)..."
+  while (( SECONDS - img_started < 3600 )); do
+    if sudo podman exec image-server bash /etc/gpu-profiles/image-health.sh >/dev/null 2>&1; then img_ready=true; break; fi
+    [[ "$(sudo podman inspect -f '{{.State.Status}}' image-server 2>/dev/null)" == "running" ]] || break
+    sleep 15
+  done
+  if ! $img_ready; then
+    echo "[warn] image-server is not serving '${eff_image}' after $(( (SECONDS - img_started) / 60 )) min; last log lines:"
+    sudo podman logs --tail 12 image-server 2>&1 | tr '\r' '\n' | grep -v '^\s*$' | tail -12 | cut -c1-220 | sed 's/^/    /'
+  else
+    img_check="$(printf 'Authorization: Bearer %s\n' "$master_key" | curl -s --max-time 900 -H @- -H 'Content-Type: application/json' \
+      http://127.0.0.1:4000/v1/images/generations -d '{"model": "image", "prompt": "a red apple on a white table", "n": 1, "size": "512x512"}' \
+      | python3 -c 'import json, sys
+try:
+    r = json.load(sys.stdin)
+except ValueError:
+    sys.exit("no JSON from LiteLLM")
+d = (r.get("data") or [{}])[0]
+b = d.get("b64_json") or ""
+print("%d KiB image" % (len(b) * 3 // 4 // 1024) if b else "no image: " + json.dumps(r)[:300])' 2>&1)"
+    if [[ "$img_check" == *KiB* ]]; then
+      echo "[ok] Image generation through LiteLLM ('image' -> ${eff_image}): ${img_check} after $(( (SECONDS - img_started) / 60 )) min."
+    else
+      echo "[warn] image-server is up but the LiteLLM image check failed: ${img_check}"
+    fi
   fi
 fi
 DEPLOY_EOF
