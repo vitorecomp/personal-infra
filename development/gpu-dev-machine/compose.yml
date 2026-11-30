@@ -59,6 +59,11 @@ services:
       # Text only (LiteLLM, OpenCode and the harness send no images): the vision encoder is not loaded and its encoder
       # cache is not profiled, which returns that VRAM to the KV cache.
       - --language-model-only
+      # DSpark speculative decoding: the checkpoint's own draft stages (mtp.*, 7.4 GiB) propose 5 tokens per step and
+      # one target pass verifies them, so a step yields several tokens for about the cost of one. Every block is verified:
+      # vLLM's recipe enables adaptive verification on NVIDIA but only validates it on H100/B200/GB200-class GPUs, not
+      # on these SM120 cards. Keys checked against vLLM v0.34.0 SpeculativeConfig.
+      - '--speculative-config={"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"block","enable_adaptive_verification":false}'
       - --max-model-len=65536
       - --kv-cache-dtype=fp8
       - --max-num-seqs=8
