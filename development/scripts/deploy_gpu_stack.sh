@@ -641,11 +641,31 @@ set -euo pipefail
 # lock (`gpu-profile apply` already holds it when it re-runs this script, and says so with GPU_STACK_LOCK_HELD=1).
 sudo install -d -m 0755 "${DATA_ROOT}/gpu-profile"
 [[ -e "${DATA_ROOT}/gpu-profile/.lock" ]] || sudo install -m 0666 /dev/null "${DATA_ROOT}/gpu-profile/.lock"
+# Container monitors (conmon) never take the stack lock; one that holds it inherited the descriptor from a process
+# that started the container while holding it (2026-11-30: `podman restart` from gpu-profile kept the lock held by
+# image-server's conmon until the container stopped). Restarting that container releases it.
+release_stale_lock_holders() {  # LOCKFILE
+  local fd pid comm cid
+  for fd in $(sudo find /proc/[0-9]*/fd -lname "$1" 2>/dev/null); do
+    pid="$(cut -d/ -f3 <<<"$fd")"
+    comm="$(sudo cat "/proc/$pid/comm" 2>/dev/null)"
+    [[ "$comm" == conmon ]] || continue
+    cid="$(sudo cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' '\n' | sed -n '/^-c$/{n;p;q}')"
+    [[ -n "$cid" ]] || continue
+    echo "[deploy] The stack lock is held by the monitor of container $(sudo podman inspect -f '{{.Name}}' "$cid" 2>/dev/null || echo "${cid:0:12}") (an inherited descriptor): restarting it to release the lock."
+    sudo timeout 120 podman restart --time 30 "$cid" >/dev/null 2>&1 || true
+  done
+}
 if [[ -z "${GPU_STACK_LOCK_HELD:-}" ]]; then
   exec 8>>"${DATA_ROOT}/gpu-profile/.lock"
   if ! flock -n 8; then
     echo "[deploy] Waiting for a profile switch from the switcher UI to finish..."
-    flock -w 10800 8 || { echo "[error] The stack stayed locked for 3 h (profile switch stuck?)." >&2; exit 1; }
+    lock_waited=0
+    until flock -n 8; do
+      release_stale_lock_holders "${DATA_ROOT}/gpu-profile/.lock"
+      (( lock_waited < 10800 )) || { echo "[error] The stack stayed locked for 3 h (profile switch stuck?)." >&2; exit 1; }
+      sleep 10; lock_waited=$((lock_waited + 10))
+    done
   fi
 fi
 

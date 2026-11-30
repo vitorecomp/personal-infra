@@ -69,7 +69,7 @@ gcs_push_active() {
 wait_image_ready() {  # waits for image-server /health through the container network
   local waited=0
   while (( waited < IMAGE_READY_TIMEOUT_SEC )); do
-    if podman exec image-server bash /etc/gpu-profiles/image-health.sh >/dev/null 2>&1; then
+    if podman exec image-server bash /etc/gpu-profiles/image-health.sh >/dev/null 9>&- 2>&1; then
       return 0
     fi
     if [[ "$(podman inspect -f '{{.State.Status}}' image-server 2>/dev/null)" != "running" ]]; then
@@ -84,6 +84,24 @@ wait_image_ready() {  # waits for image-server /health through the container net
   return 1
 }
 
+# Container monitors (conmon) never take the stack lock; one that holds it inherited the descriptor from a process
+# that started the container while holding it (2026-11-30: `podman restart` from gpu-profile kept the lock held by
+# image-server's conmon until the container stopped). Restarting that container releases it.
+release_stale_lock_holders() {  # LOCKFILE
+  local fd pid comm cid
+  for fd in $(sudo find /proc/[0-9]*/fd -lname "$1" 2>/dev/null); do
+    pid="$(cut -d/ -f3 <<<"$fd")"
+    comm="$(sudo cat "/proc/$pid/comm" 2>/dev/null)"
+    [[ "$comm" == conmon ]] || continue
+    cid="$(sudo cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' '\n' | sed -n '/^-c$/{n;p;q}')"
+    [[ -n "$cid" ]] || continue
+    log "The stack lock is held by the monitor of container $(sudo podman inspect -f '{{.Name}}' "$cid" 2>/dev/null || echo "${cid:0:12}") (an inherited descriptor): restarting it to release the lock."
+    sudo timeout 120 podman restart --time 30 "$cid" >/dev/null 2>&1 || true
+  done
+}
+
+# Every command below that may start or touch containers runs with fd 9 (the stack lock) closed: Podman passes
+# inherited descriptors on to conmon, which would hold the lock for as long as the container lives.
 apply() {
   mkdir -p "$PROFILE_DIR"
   local req profile
@@ -103,10 +121,15 @@ apply() {
   fi
   status queued "$profile" "waiting for the stack lock (a deploy or boot-hook resume may be running)"
   exec 9>>"$LOCK"
-  if ! flock -w 10800 9; then
-    log "[error] The stack stayed locked for 3 h; giving up."
-    status failed "$profile" "stack lock timeout" finished; return 1
-  fi
+  local lock_waited=0
+  until flock -n 9; do
+    release_stale_lock_holders "$LOCK"
+    if (( lock_waited >= 10800 )); then
+      log "[error] The stack stayed locked for 3 h; giving up."
+      status failed "$profile" "stack lock timeout" finished; return 1
+    fi
+    sleep 10; lock_waited=$((lock_waited + 10))
+  done
   status applying "$profile" "applying"
 
   local gpus min_gpus new_util cur_util image
@@ -125,7 +148,7 @@ apply() {
 
   if [[ "$new_util" != "$cur_util" ]]; then
     log "vLLM's memory share changes: re-running the stack deploy in resume mode (vLLM reloads; ~1-5 min warm)."
-    if GPU_STACK_LOCK_HELD=1 bash "$STACK_DIR/.deploy/deploy_gpu_stack.sh" --resume --stack-dir="$STACK_DIR" 2>&1 \
+    if GPU_STACK_LOCK_HELD=1 bash "$STACK_DIR/.deploy/deploy_gpu_stack.sh" --resume --stack-dir="$STACK_DIR" 9>&- 2>&1 \
         | sed -E 's#gs://[^/[:space:]]+#gs://<cache-bucket>#g' | tee -a "$LOG"; then
       status ok "$profile" "running" finished; return 0
     fi
@@ -135,14 +158,14 @@ apply() {
   # Same vLLM share: only the image model changes. The entrypoint reads $PROFILE_DIR/effective at start.
   echo "$profile" > "$PROFILE_DIR/effective"
   log "Restarting image-server only (vLLM keeps serving)."
-  if ! out="$(podman restart --time 30 image-server 2>&1)"; then
+  if ! out="$(podman restart --time 30 image-server 9>&- 2>&1)"; then
     log "[warn] podman restart image-server failed: ${out:0:300}"
-    if ! out="$(podman start image-server 2>&1)"; then
+    if ! out="$(podman start image-server 9>&- 2>&1)"; then
       # Podman can lose track of a container whose conmon was killed: recreate it from compose (its config never
       # changes with the profile, so the container matches the rest of the stack).
       log "[warn] podman start image-server failed too (${out:0:200}); recreating the container from compose."
-      podman rm -f image-server >/dev/null 2>&1 || true
-      (cd "$STACK_DIR" && TMPDIR="$DATA_ROOT/containers/tmp" podman-compose -f compose.yml up -d image-server 2>&1 | tail -n 3 | tee -a "$LOG")
+      podman rm -f image-server >/dev/null 9>&- 2>&1 || true
+      (cd "$STACK_DIR" && TMPDIR="$DATA_ROOT/containers/tmp" podman-compose -f compose.yml up -d image-server 9>&- 2>&1 | tail -n 3 | tee -a "$LOG")
     fi
   fi
   # Same fingerprint deploy_gpu_stack.sh keeps, so the next pipeline deploy does not restart image-server again.
