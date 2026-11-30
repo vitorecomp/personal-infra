@@ -16,7 +16,11 @@ development/
 │   ├── compose.yml → vllm-server     # vLLM OpenAI server (image only) serving full unquantized DeepSeek-V4.1-Flash
 │   ├── litellm/                      # LiteLLM OpenAI-compatible proxy (:4000) backed by vllm-server (:8000)
 │   ├── deepseek-harness/             # DeepSeek Harness web UI (:3080 Caddy front, passwordless -> 127.0.0.1:3081), default model = private LiteLLM route
-│   ├── reverse-tunnel/               # Optional autossh reverse-SSH tunnel containers for LiteLLM & DeepSeek Harness
+│   ├── reverse-tunnel/               # Optional autossh reverse-SSH tunnel containers for LiteLLM, DeepSeek Harness & the profile switcher
+│   ├── profiles.json                 # Deployment profiles (DeepSeek only, or + one image model) picked in the switcher UI
+│   ├── image-server/                 # vllm-omni (image models): entrypoint reads the effective profile at start, idles without one
+│   ├── switcher/                     # Profile switcher web UI + JSON API (:3090), image prompt box
+│   ├── host/gpu-profile.sh           # Host applier for switcher requests (gpu-profile.path -> gpu-profile-apply.service)
 │   └── log-shipper/                  # Streams the VM journal to personal-host:/var/log/gpu-dev (append-only user, rotated there)
 ├── infra/
 │   ├── gcp/                          # GCP Terraform: Stateless Multi-Zone Regional MIG (Spot/Standard, custom/default VPC) + Same-Region GCS Cache Bucket + Secret Manager runner bootstrap + ephemeral 3 TB Hyperdisk
@@ -253,6 +257,9 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 | **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |
 | **`deepseek-harness-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_HARNESS_PORT` → `deepseek-harness:3080`. |
+| **`image-server`** | `image-server:8091` (podman network; through LiteLLM) | `/mnt/data/huggingface` (shared HF cache) | vllm-omni v0.34.0 serving the active profile's image model on the GPU memory vLLM leaves free; idle in "DeepSeek only". See *Deployment profiles* below. |
+| **`gpu-switcher`** | `127.0.0.1:3090` | `/mnt/data/gpu-profile` (choice, status; `active` synced ↔ `gs://$CACHE_BUCKET/gpu-profile/`) | Private web UI + JSON API: switch profiles, per-GPU memory, health, image prompt box. |
+| **`switcher-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel/state/switcher` | Reverse tunnel to personal-host `127.0.0.1:3090` (harness tunnel's host/user). |
 | **`log-shipper`** *(with the tunnels)* | Outbound SSH | `/mnt/data/reverse-tunnel/state/logs` (journal cursor) | Streams the VM's journal (startup script, boot hook, runner, every container, kernel) with tokens/keys redacted to `LOG_SSH_USER@LOG_SSH_HOST` (default `gpulog@TUNNEL_SSH_HOST`, same key as the tunnels). On `personal-host` the append-only `gpulog` user writes `/var/log/gpu-dev/gpu-vm.log` (readable by the `adm` group), rotated hourly with a 50 MiB cap and 14 rotations (`bootstrap_vm.py --tunnel-pubkey-file`). Read it with `ssh ubuntu@personal-host tail -f /var/log/gpu-dev/gpu-vm.log`. |
 
 > **Optional Admin Debugging / Local Port-Forward via IAP:** If you disable reverse tunnels (`ENABLE_REVERSE_TUNNELS=false`) and want temporary local access or log inspection (`/var/log/gpu-mig-bootstrap.log`), inspect the active Regional MIG instance (and whichever zone GCE placed it in) and tunnel over IAP:
@@ -359,6 +366,38 @@ key; not the runner credentials, the new VM registers fresh) with the boot hook 
 `deploy.sh --force-move --region=<new>` and records `REGION` in `development/.env`. The new VM finds the hook and
 resumes the stack by itself (~1 h). The old bucket is left for you to delete once the new region works.
 
+### Deployment profiles & image models (switcher UI)
+
+The stack runs one of four profiles from [`gpu-dev-machine/profiles.json`](./gpu-dev-machine/profiles.json), picked in
+the switcher (http://127.0.0.1:3090 through the forward above):
+
+| Profile | vLLM memory share | Image model (LiteLLM name) | vllm-omni layout |
+|---|---|---|---|
+| `deepseek` (default) | 0.95 | — | — |
+| `deepseek-qwen-image` | 0.70 | Qwen-Image-2.1-Turbo (`qwen-image`) | TP 4 (DiT + text encoder) |
+| `deepseek-flux2-klein-9b` | 0.70 | FLUX.2-klein-9B (`flux2-klein-9b`) | TP 4 (DiT; text encoder per rank), 4 steps |
+| `deepseek-krea2-turbo` | 0.70 | Krea 2 Turbo (`krea-2`) | HSDP over 8 GPUs (no TP), 8 steps, guidance 0 |
+
+- **How a switch runs:** the switcher only writes `/mnt/data/gpu-profile/request`; the host's `gpu-profile.path` unit
+  runs `gpu-profile apply`, which validates it against `profiles.json`, waits for the stack lock shared with pipeline
+  deploys and the boot hook, saves the choice (`gpu-profile/active`, also in `gs://$CACHE_BUCKET/gpu-profile/`), and
+  then either re-runs `deploy_gpu_stack.sh --resume` (vLLM's share changes: vLLM reloads, ~1-5 min warm) or restarts
+  only `image-server` (image model to image model). Status and log tail show in the UI.
+- **Persistence:** the boot hook's resume and every pipeline deploy apply the saved choice; on a 4-GPU VM the image
+  profiles fall back to `deepseek` (no spare memory). The first switch to a model downloads it (gated FLUX.2-klein and
+  Krea 2 need their terms accepted for the `HF_TOKEN` account).
+- **Memory:** at 0.70 vLLM keeps ~14 GiB/GPU of KV cache (~3.8M tokens: still 8 sequences at 256k); the image model
+  takes the ~27 GiB/GPU left. While idle the image model costs nothing; while it renders, DeepSeek slows down on all
+  GPUs (TP 8 runs in lockstep), measured in the notebook.
+- **Using it:** LiteLLM routes `image` (whatever is loaded, sent as model `auto`) and the per-model names to
+  vllm-omni as `openai/` models: OpenAI's image fields at the top level, diffusion settings (`seed`,
+  `num_inference_steps`, `guidance_scale`, `true_cfg_scale`, `negative_prompt`) in `extra_body`. `/v1/images/edits`
+  takes input images (Qwen-Image up to 10, FLUX.2-klein up to 4, Krea none).
+- **Notebook:** [`scripts/gpu_models.ipynb`](./scripts/gpu_models.ipynb) shows every model's features (DeepSeek
+  thinking modes, reasoning effort, streaming, tools, structured output, prefix cache, 256k context; each image model's
+  options, editing and multi-reference; LLM speed during a render). `./development/scripts/gpu_notebook.sh` opens it
+  in a throwaway uv environment (`--execute` runs it headless; it switches profiles and ends on `deepseek`).
+
 ### vLLM performance (measured 2026-11-30)
 
 Through the private gateway from `personal-host` (streaming; single stream = decode tok/s after the first token, 1024
@@ -397,8 +436,8 @@ from your workstation through an SSH port-forward to it.
 # On personal-host
 curl -s http://127.0.0.1:4000/v1/models -H "Authorization: Bearer $LITELLM_MASTER_KEY"
 curl -s http://127.0.0.1:3080/ >/dev/null && echo "harness up"
-# From the workstation (harness UI at http://127.0.0.1:3080, LiteLLM at http://127.0.0.1:4000)
-ssh -N -L 3080:127.0.0.1:3080 -L 4000:127.0.0.1:4000 ubuntu@<vm-ip>
+# From the workstation (harness UI http://127.0.0.1:3080, LiteLLM http://127.0.0.1:4000, profile switcher http://127.0.0.1:3090)
+ssh -N -L 3080:127.0.0.1:3080 -L 4000:127.0.0.1:4000 -L 3090:127.0.0.1:3090 ubuntu@<vm-ip>
 ```
 
 One-time setup:

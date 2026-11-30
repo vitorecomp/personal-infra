@@ -77,7 +77,11 @@ personal-infra/
 │       └── configure_ai_spend_cap.py       # Idempotently configures GCP Cloud Billing Spend Cap budgets for AI services
 ├── development/                            # Cloud & on-prem GPU development machine provisioning & Podman stack
 │   ├── README.md, .env.example             # Full GPU workflow runbook & template for gitignored `development/.env`
-│   ├── gpu-dev-machine/                    # Podman + podman-compose stack (vllm-server DeepSeek-V4.1-Flash, litellm, deepseek-harness, tunnels, log-shipper)
+│   ├── gpu-dev-machine/                    # Podman + podman-compose stack (vllm-server DeepSeek-V4.1-Flash, litellm, deepseek-harness, image-server, gpu-switcher, tunnels, log-shipper)
+│   │   ├── profiles.json                   # Deployment profiles: DeepSeek only (vLLM 0.95) or + Qwen-Image-2.1-Turbo / FLUX.2-klein-9B / Krea 2 Turbo (vLLM 0.70, 8 GPUs)
+│   │   ├── image-server/                   # vllm-omni entrypoint: serves the effective profile's image model (read at start) or idles
+│   │   ├── switcher/                       # Private profile switcher UI + JSON API (stdlib Python; :3090 via the third reverse tunnel)
+│   │   └── host/gpu-profile.sh             # Host applier (/usr/local/bin/gpu-profile, gpu-profile.path): applies switcher requests under the stack lock
 │   ├── infra/
 │   │   ├── gcp/                            # GCP Terraform: Stateless Multi-Zone Regional MIG (Spot/Standard, custom/default VPC) + Same-Region GCS Cache Bucket + Secret Manager runner bootstrap + ephemeral 3 TB Hyperdisk
 │   │   ├── azure/                          # (Planned) Azure GPU VM infrastructure
@@ -87,6 +91,7 @@ personal-infra/
 │       ├── setup.sh                        # Syncs `development/.env` to GitHub via `gh` (zero-SSH on GCP incl. Regional MIG `--status`; SSH runner setup for azure/on-prem)
 │       ├── change_region.sh                # Moves the Regional MIG + its regional cache bucket to another region, copying the cache (boot hook last)
 │       ├── configure_opencode.sh           # Points local OpenCode at the gateway (ssh -L :4000; key in a 0600 file referenced as {file:...})
+│       ├── gpu_notebook.sh, gpu_models.ipynb # Workstation notebook: every model's features through LiteLLM (+ profile switches via :3090); uv, nothing installed
 │       └── deploy_gpu_stack.sh             # Runner-side deploy: host prep, GCS restore, gpu-gcs-sync, podman-compose, publishes the failsafe boot hook (CI, local, `--resume` at boot)
 ├── home-server/                            # (Planned) Home server setup and maintenance
 ├── linux/                                  # (Planned) Linux workstation/system configuration
@@ -127,6 +132,7 @@ personal-infra/
 - Compose stacks: only Caddy publishes ports; every volume has an explicit `name:`; never `docker compose down -v`; pin image tags.
 - VM app secrets live only in `/opt/stacks/<stack>/.env` (mode 0600). CI writes only the keys it passes with `deploy_stack.py --sync-env` (`GHOST_IMAGE`, Taiga's `TAIGA_DB_*`); the preflight prints key names, never values. Add new keys to `.env.example` (`__generate__` / `__required__` placeholders).
 - New or renamed scripts in `cloud/scripts/` need a matching `--dry-run` line in `.github/workflows/ci.yml`.
+- GPU deployment profiles: add or change a profile only in `development/gpu-dev-machine/profiles.json` (vLLM share + image model + vllm-omni flags). The switcher UI may only name a profile from it; `gpu-profile apply` and pipeline deploys share the stack lock (`/mnt/data/gpu-profile/.lock`). Image routes in LiteLLM stay `openai/` models: diffusion settings travel in `extra_body`.
 - GPU VM (`development/infra/gcp/main.tf` startup script): it only brings the machine up and makes the runner operational (health probe, data disk, runner user/packages, NVIDIA driver, runner, and the generic failsafe boot hook). Everything else (Podman/CDI setup, GCS restore + sync, the stack, `log-shipper`) belongs in `development/scripts/deploy_gpu_stack.sh`, so stack or model changes ship through the pipeline and never need `deploy.sh` (a template change replaces the VM).
 
 ### 5. Code Style & Dependencies
@@ -199,6 +205,7 @@ TAIGA_ADMIN_PASSWORD=<password> python3 workspace/scripts/enroll_taiga_projects.
 
 # Point local OpenCode at the private LiteLLM gateway of the GPU dev machine (needs the ssh -L forward for --check)
 ./development/scripts/configure_opencode.sh --dry-run
+./development/scripts/gpu_notebook.sh --dry-run   # needs ssh -L 4000 + -L 3090 to personal-host; --execute runs it headless (switches profiles)
 ./development/scripts/configure_opencode.sh --check
 
 # Manage Taiga projects, sprints, user stories, tasks, issues, epics, and wiki pages via CLI
