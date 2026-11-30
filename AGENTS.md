@@ -85,6 +85,8 @@ personal-infra/
 │   └── scripts/
 │       ├── deploy.sh                       # Unified machine provisioning entrypoint across GCP, Azure, and on-prem (--spot/--no-spot, --use-default-vpc, --zones, --cache-bucket, --loop, --cycle-regions)
 │       ├── setup.sh                        # Syncs `development/.env` to GitHub via `gh` (zero-SSH on GCP incl. Regional MIG `--status`; SSH runner setup for azure/on-prem)
+│       ├── change_region.sh                # Moves the Regional MIG + its regional cache bucket to another region, copying the cache (boot hook last)
+│       ├── configure_opencode.sh           # Points local OpenCode at the gateway (ssh -L :4000; key in a 0600 file referenced as {file:...})
 │       └── deploy_gpu_stack.sh             # Runner-side deploy: host prep, GCS restore, gpu-gcs-sync, podman-compose, publishes the failsafe boot hook (CI, local, `--resume` at boot)
 ├── home-server/                            # (Planned) Home server setup and maintenance
 ├── linux/                                  # (Planned) Linux workstation/system configuration
@@ -100,7 +102,6 @@ personal-infra/
         ├── backup_workspace_envs.py        # Backs up ~/workspace .env files to gitignored mode-0600 zip and/or Bitwarden
         ├── restore_workspace_envs.py       # Safely restores ~/workspace .env files from zip or Bitwarden (mode 0600)
         ├── enroll_taiga_projects.py        # Idempotently enrolls GitHub repos from repo_stats.json as Taiga projects
-        ├── configure_opencode.py           # Points local OpenCode at the GPU machine's LiteLLM gateway (via ssh -L :4000; key in a 0600 file)
         └── taiga_cli.py                    # Wrapper CLI delegating to .agents/skills/taiga/scripts/taiga_cli.py
 ```
 
@@ -161,6 +162,7 @@ terraform -chdir=development/infra/gcp init -backend=false && terraform -chdir=d
 ./development/scripts/setup.sh --provider=gcp --dry-run
 ./development/scripts/setup.sh --provider=gcp --status --dry-run
 LITELLM_MASTER_KEY=x ./development/scripts/deploy_gpu_stack.sh --dry-run
+./development/scripts/change_region.sh --to=europe-west4 --dry-run   # never plain deploy.sh --region: the cache bucket is region-bound
 
 
 # Refresh GitHub repository metadata in repo_stats.json
@@ -195,8 +197,8 @@ python3 workspace/scripts/enroll_taiga_projects.py --dry-run
 TAIGA_ADMIN_PASSWORD=<password> python3 workspace/scripts/enroll_taiga_projects.py personal
 
 # Point local OpenCode at the private LiteLLM gateway of the GPU dev machine (needs the ssh -L forward for --check)
-python3 workspace/scripts/configure_opencode.py --dry-run
-python3 workspace/scripts/configure_opencode.py --check
+./development/scripts/configure_opencode.sh --dry-run
+./development/scripts/configure_opencode.sh --check
 
 # Manage Taiga projects, sprints, user stories, tasks, issues, epics, and wiki pages via CLI
 python3 workspace/scripts/taiga_cli.py projects list

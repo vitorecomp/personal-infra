@@ -328,6 +328,24 @@ The Regional MIG `update_policy` uses `replacement_method = "SUBSTITUTE"`, repla
 ./development/scripts/deploy.sh --provider=gcp --spot
 ```
 
+### Change the GPU machine's region
+
+The Regional MIG and its GCS cache bucket are region-bound (bucket `<project>-<prefix>-cache-<region>`). Do not use
+`deploy.sh --region=<new>` for an existing deployment: it pins the region in its state unless `--force-move`, and with
+`--force-move` Terraform would try to replace the non-empty bucket, fail on `force_destroy = false`, and only after
+destroying the old MIG. Use:
+
+```bash
+./development/scripts/change_region.sh --to=europe-west4 --dry-run     # preflight + plan (machine type zones, GPU quotas)
+./development/scripts/change_region.sh --to=europe-west4               # [-- --no-spot ...] extra deploy.sh flags after --
+```
+
+It removes the old bucket from Terraform state (kept, with all data), creates the new bucket with a targeted apply
+(importing it when moving back), copies the cache (model weights, JIT caches, harness workspace, stack files, tunnel
+key; not the runner credentials, the new VM registers fresh) with the boot hook and its snapshot last, then runs
+`deploy.sh --force-move --region=<new>` and records `REGION` in `development/.env`. The new VM finds the hook and
+resumes the stack by itself (~1 h). The old bucket is left for you to delete once the new region works.
+
 ### Use LiteLLM & the DeepSeek Harness from `personal-host` (private)
 
 The reverse tunnels publish `litellm:4000` and `deepseek-harness:3080` on **loopback** of the always-on GCE VM
@@ -356,7 +374,7 @@ python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<vm-ip> --provider gce --dep
 Both ports are closed while the GPU machine is stopped or preempted; autossh reconnects when it is back.
 
 **OpenCode (local) on the gateway.** With the `ssh -L 4000:127.0.0.1:4000 ...` forward running,
-`python3 workspace/scripts/configure_opencode.py` adds the private model to `~/.config/opencode/opencode.json`
+`./development/scripts/configure_opencode.sh` adds the private model to `~/.config/opencode/opencode.json`
 (OpenAI-compatible provider `litellm`, 65536 context / 8192 output, default model) with the key in a mode-0600 file;
 `--check` verifies the models and one tool call through the gateway. Then just run `opencode`.
 

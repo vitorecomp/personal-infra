@@ -77,11 +77,15 @@ Provisions and configures GPU development workstations across cloud and on-prem 
 - **Scripts ([`development/scripts/`](./development/scripts))**:
   - [`deploy.sh`](./development/scripts/deploy.sh): Unified Terraform provisioning entrypoint (`--provider=<gcp|azure|on-prem>`, `--spot` / `--no-spot`, `--use-default-vpc`, `--zones=z1,z2`, `--cache-bucket=NAME`, `--cycle-regions`, `--loop=<minutes>`) using logged-in `gcloud` / ADC credentials and active project; cycles by region across all GPU zones, enables `storage.googleapis.com`, and auto-mints a runner registration token via `gh api` into Secret Manager on GCP when `RUNNER_PAT` is omitted.
   - [`setup.sh`](./development/scripts/setup.sh): Reads gitignored `development/.env` ([`.env.example`](./development/.env.example)) and syncs Repository (`GPU_RUNNER`, `GPU_RUNNER_LABELS`) & `gpu` Environment variables/secrets (`GPU_TARGET_MODE=local`, `LITELLM_MASTER_KEY`, etc.) via `gh`. Zero-SSH on GCP (including `--status` inspecting `gh api` runners and Regional MIG instances via `--region`, plus `--remove` via `gh api`); SSH runner setup is used for `azure`, `on-prem`, or explicit `--host=user@ip`.
+  - [`change_region.sh`](./development/scripts/change_region.sh): Moves the GPU machine to another region safely: hands the region-bound cache bucket over (kept), creates the new one, copies the cache (runner credentials excluded, boot hook last), then `deploy.sh --force-move`; the new VM resumes the stack by itself. Plain `deploy.sh --region` cannot do this (it pins the existing region, and replacing the non-empty bucket fails after destroying the MIG).
+  - [`configure_opencode.sh`](./development/scripts/configure_opencode.sh): Points the local OpenCode at the private LiteLLM gateway (through `ssh -L 4000:127.0.0.1:4000` to personal-host): merges one OpenAI-compatible provider with the model's real limits into `~/.config/opencode/opencode.json`, makes it the default model, and keeps the key in a mode-0600 file referenced as `{file:...}`; `--check` verifies the models and one tool call.
   - [`deploy_gpu_stack.sh`](./development/scripts/deploy_gpu_stack.sh): Syncs and deploys `development/gpu-dev-machine` via `podman-compose` directly on the GPU runner (`GPU_TARGET_MODE=local` on GCP, or over SSH for remote hosts) and immediately flushes updated configs to GCS via `gpu-gcs-sync --fast`.
 
 ```bash
 ./development/scripts/setup.sh --provider=gcp --dry-run
 ./development/scripts/deploy.sh --provider=gcp --dry-run
+./development/scripts/change_region.sh --to=europe-west4 --dry-run
+./development/scripts/configure_opencode.sh --dry-run
 ./development/scripts/deploy.sh --provider=gcp --no-spot --use-default-vpc --dry-run
 ./development/scripts/deploy.sh --provider=gcp --region=europe-west2 --zones=europe-west2-b,europe-west2-c --dry-run
 ```
@@ -116,11 +120,6 @@ Manages the local `~/workspace` directory hierarchy based on a tracked inventory
 
   # Validate a specific category folder (e.g., ~/workspace/personal)
   python3 workspace/scripts/validate_repos_pushed.py personal
-  ```
-- **Configure OpenCode ([`configure_opencode.py`](./workspace/scripts/configure_opencode.py))**: Points the local OpenCode at the GPU dev machine's private LiteLLM gateway (reached through `ssh -L 4000:127.0.0.1:4000` to personal-host): merges one OpenAI-compatible provider with the model's real limits into `~/.config/opencode/opencode.json`, makes it the default model, and keeps the key out of the config (a mode-0600 key file referenced as `{file:...}`, copied from `development/.env`).
-  ```bash
-  python3 workspace/scripts/configure_opencode.py --dry-run
-  python3 workspace/scripts/configure_opencode.py --check   # also verifies models + one tool call through the gateway
   ```
 - **Scan Repository Secrets & Pre-Commit Guard ([`scan_repo_secrets.py`](./workspace/scripts/scan_repo_secrets.py))**: Scans tracked files, staged index changes, and full Git commit history for leaked keys, cloud credentials, API tokens, and unignored secret files, and idempotently installs a local Git `pre-commit` hook.
   ```bash
