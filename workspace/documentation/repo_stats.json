@@ -18,7 +18,7 @@
     "is_template": false
   },
   "akts-hl-v2": {
-    "last_updated": "2016-12-15T01:33:38Z",
+    "last_updated": "2026-11-20T21:34:42Z",
     "link": "https://github.com/vitorecomp/akts-hl-v2",
     "ssh_link": "git@github.com:vitorecomp/akts-hl-v2.git",
     "is_fork": true,
@@ -27,7 +27,7 @@
     "is_template": false
   },
   "akts-ll-v2": {
-    "last_updated": "2016-08-29T21:46:02Z",
+    "last_updated": "2026-11-20T21:34:44Z",
     "link": "https://github.com/vitorecomp/akts-ll-v2",
     "ssh_link": "git@github.com:vitorecomp/akts-ll-v2.git",
     "is_fork": true,
@@ -162,7 +162,7 @@
     "is_template": false
   },
   "comm_server": {
-    "last_updated": "2016-08-25T21:54:47Z",
+    "last_updated": "2026-11-20T21:34:53Z",
     "link": "https://github.com/vitorecomp/comm_server",
     "ssh_link": "git@github.com:vitorecomp/comm_server.git",
     "is_fork": true,
@@ -207,7 +207,7 @@
     "is_template": false
   },
   "databricks-interview": {
-    "last_updated": "2026-09-27T17:23:41Z",
+    "last_updated": "2026-11-20T21:34:57Z",
     "link": "https://github.com/vitorecomp/databricks-interview",
     "ssh_link": "git@github.com:vitorecomp/databricks-interview.git",
     "is_fork": false,
@@ -216,7 +216,7 @@
     "is_template": false
   },
   "devops-repo": {
-    "last_updated": "2026-07-13T03:36:39Z",
+    "last_updated": "2026-11-20T21:34:58Z",
     "link": "https://github.com/vitorecomp/devops-repo",
     "ssh_link": "git@github.com:vitorecomp/devops-repo.git",
     "is_fork": false,
@@ -423,7 +423,7 @@
     "is_template": false
   },
   "madrill.index": {
-    "last_updated": "2015-12-08T19:50:15Z",
+    "last_updated": "2026-11-20T21:35:19Z",
     "link": "https://github.com/vitorecomp/madrill.index",
     "ssh_link": "git@github.com:vitorecomp/madrill.index.git",
     "is_fork": false,
@@ -432,7 +432,7 @@
     "is_template": false
   },
   "mandrill-onvif-node": {
-    "last_updated": "2016-08-30T01:26:53Z",
+    "last_updated": "2026-11-20T21:35:20Z",
     "link": "https://github.com/vitorecomp/mandrill-onvif-node",
     "ssh_link": "git@github.com:vitorecomp/mandrill-onvif-node.git",
     "is_fork": true,
@@ -477,7 +477,7 @@
     "is_template": false
   },
   "my-second-brain": {
-    "last_updated": "2026-11-12T23:57:44Z",
+    "last_updated": "2026-11-20T21:35:22Z",
     "link": "https://github.com/vitorecomp/my-second-brain",
     "ssh_link": "git@github.com:vitorecomp/my-second-brain.git",
     "is_fork": false,
@@ -648,7 +648,7 @@
     "is_template": false
   },
   "personal-infra": {
-    "last_updated": "2026-11-30T16:16:46Z",
+    "last_updated": "2026-11-30T17:46:09Z",
     "link": "https://github.com/vitorecomp/personal-infra",
     "ssh_link": "git@github.com:vitorecomp/personal-infra.git",
     "is_fork": false,
@@ -675,7 +675,7 @@
     "is_template": false
   },
   "persworks": {
-    "last_updated": "2016-11-16T18:25:19Z",
+    "last_updated": "2026-11-20T21:35:38Z",
     "link": "https://github.com/vitorecomp/persworks",
     "ssh_link": "git@github.com:vitorecomp/persworks.git",
     "is_fork": false,
@@ -684,7 +684,7 @@
     "is_template": false
   },
   "poc-serpro": {
-    "last_updated": "2024-10-11T14:04:47Z",
+    "last_updated": "2026-11-20T21:35:38Z",
     "link": "https://github.com/vitorecomp/poc-serpro",
     "ssh_link": "git@github.com:vitorecomp/poc-serpro.git",
     "is_fork": false,
@@ -693,7 +693,7 @@
     "is_template": false
   },
   "pocs-ps": {
-    "last_updated": "2026-08-11T03:14:46Z",
+    "last_updated": "2026-11-20T21:35:39Z",
     "link": "https://github.com/vitorecomp/pocs-ps",
     "ssh_link": "git@github.com:vitorecomp/pocs-ps.git",
     "is_fork": false,
@@ -720,7 +720,7 @@
     "is_template": false
   },
   "pre-projeto-mestrado-2019": {
-    "last_updated": "2019-11-28T02:28:33Z",
+    "last_updated": "2026-11-20T21:35:41Z",
     "link": "https://github.com/vitorecomp/pre-projeto-mestrado-2019",
     "ssh_link": "git@github.com:vitorecomp/pre-projeto-mestrado-2019.git",
     "is_fork": false,
@@ -765,7 +765,7 @@
     "is_template": false
   },
   "react-native-1": {
-    "last_updated": "2020-05-17T09:53:44Z",
+    "last_updated": "2026-11-20T21:35:47Z",
     "link": "https://github.com/vitorecomp/react-native-1",
     "ssh_link": "git@github.com:vitorecomp/react-native-1.git",
     "is_fork": false,
@@ -809,6 +809,15 @@
     "is_custom": false,
     "is_template": false
   },
+  "rucene-search": {
+    "last_updated": "2026-12-01T09:59:27Z",
+    "link": "https://github.com/vitorecomp/rucene-search",
+    "ssh_link": "git@github.com:vitorecomp/rucene-search.git",
+    "is_fork": false,
+    "folder": "opensource",
+    "is_custom": false,
+    "is_template": false
+  },
   "ruscene": {
     "last_updated": "2026-11-20T21:35:53Z",
     "link": "https://github.com/vitorecomp/ruscene",
@@ -819,7 +828,7 @@
     "is_template": false
   },
   "search-agu": {
-    "last_updated": "2026-10-29T13:20:16Z",
+    "last_updated": "2026-11-20T21:35:54Z",
     "link": "https://github.com/vitorecomp/search-agu",
     "ssh_link": "git@github.com:vitorecomp/search-agu.git",
     "is_fork": false,
@@ -828,7 +837,7 @@
     "is_template": false
   },
   "sei-agent": {
-    "last_updated": "2026-04-29T18:12:55Z",
+    "last_updated": "2026-11-20T21:35:55Z",
     "link": "https://github.com/vitorecomp/sei-agent",
     "ssh_link": "git@github.com:vitorecomp/sei-agent.git",
     "is_fork": false,
@@ -873,7 +882,7 @@
     "is_template": false
   },
   "spaceinvasion-autoplayer": {
-    "last_updated": "2026-11-21T03:04:57Z",
+    "last_updated": "2026-12-01T09:57:12Z",
     "link": "https://github.com/vitorecomp/spaceinvasion-autoplayer",
     "ssh_link": "git@github.com:vitorecomp/spaceinvasion-autoplayer.git",
     "is_fork": false,
@@ -918,7 +927,7 @@
     "is_template": false
   },
   "tjgo-mcps": {
-    "last_updated": "2026-07-29T22:16:50Z",
+    "last_updated": "2026-11-20T21:36:03Z",
     "link": "https://github.com/vitorecomp/tjgo-mcps",
     "ssh_link": "git@github.com:vitorecomp/tjgo-mcps.git",
     "is_fork": false,
@@ -990,7 +999,7 @@
     "is_template": false
   },
   "vitorecomp": {
-    "last_updated": "2026-11-29T14:46:19Z",
+    "last_updated": "2026-11-30T17:49:34Z",
     "link": "https://github.com/vitorecomp/vitorecomp",
     "ssh_link": "git@github.com:vitorecomp/vitorecomp.git",
     "is_fork": false,
@@ -1008,7 +1017,7 @@
     "is_template": false
   },
   "wiser-genai-generator": {
-    "last_updated": "2025-09-04T21:50:16Z",
+    "last_updated": "2026-11-20T21:36:12Z",
     "link": "https://github.com/vitorecomp/wiser-genai-generator",
     "ssh_link": "git@github.com:vitorecomp/wiser-genai-generator.git",
     "is_fork": false,
