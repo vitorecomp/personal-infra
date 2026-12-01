@@ -108,6 +108,7 @@ services:
     restart: unless-stopped
     depends_on:
       - vllm-server
+      - litellm-db
     environment:
       VLLM_API_BASE: http://vllm-server:8000/v1
       IMAGE_API_BASE: http://image-server:8091/v1
@@ -115,6 +116,10 @@ services:
       # 300 s aiohttp DNS cache kept sending requests to the old address ("Connect call failed") for minutes.
       AIOHTTP_TTL_DNS_CACHE: "5"
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      # Admin UI on :4000/ui: user `admin`, password LITELLM_MASTER_KEY (LiteLLM's default). Its logins, virtual keys,
+      # users and spend logs live in litellm-db; LiteLLM applies its schema migrations at start.
+      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD:?set LITELLM_DB_PASSWORD in .env}@litellm-db:5432/litellm
+      UI_USERNAME: admin
     ports:
       - "127.0.0.1:4000:4000"
     networks:
@@ -124,7 +129,80 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 300s # waits for litellm-db (a fresh disk restores its backup first), then migrates
+
+  # LiteLLM's database. Data on the VM's data disk, no port outside the podman network. The stateless MIG gives a
+  # replaced VM an empty disk: the first start then loads the newest daily backup from the backup host
+  # (litellm-db/restore-from-backup-host.sh) before it accepts connections.
+  litellm-db:
+    build:
+      context: ./litellm-db
+      dockerfile: Dockerfile
+    image: localhost/gpu-dev-litellm-db:17.12
+    container_name: litellm-db
+    restart: unless-stopped
+    security_opt:
+      - label=disable
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+      # Derived from LITELLM_MASTER_KEY by deploy_gpu_stack.sh, which re-applies it to the role after every start.
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?set LITELLM_DB_PASSWORD in .env}
+      BACKUP_SSH_HOST: ${BACKUP_SSH_HOST:-}
+      BACKUP_SSH_PORT: ${BACKUP_SSH_PORT:-22}
+      BACKUP_SSH_USER: ${BACKUP_SSH_USER:-gpubackup}
+      BACKUP_NAME: litellm
+    volumes:
+      - ${DATA_ROOT:-/mnt/data}/litellm-db/pgdata:/var/lib/postgresql/data
+      - ${DATA_ROOT:-/mnt/data}/litellm-db/backups:/backups
+      - ${TUNNEL_SSH_KEY_FILE:-/mnt/data/reverse-tunnel/id_ed25519}:/run/backup/ssh_key:ro
+      - ${TUNNEL_KNOWN_HOSTS_FILE:-/mnt/data/reverse-tunnel/known_hosts}:/run/backup/known_hosts:ro
+    networks:
+      - gpu-dev-net
+    healthcheck:
+      # Over TCP: while the first start restores the backup, postgres listens on its Unix socket only.
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U litellm -d litellm"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 900s
+
+  # One pg_dump of litellm-db a day: newest 7 in ${DATA_ROOT}/litellm-db/backups, and a copy on the backup host
+  # (personal-host's gpubackup user, newest 14), where a replaced VM restores from. Same image as litellm-db.
+  litellm-db-backup:
+    build:
+      context: ./litellm-db
+      dockerfile: Dockerfile
+    image: localhost/gpu-dev-litellm-db:17.12
+    container_name: litellm-db-backup
+    restart: unless-stopped
+    depends_on:
+      - litellm-db
+    user: "70:70" # postgres in the alpine image; owns the backups dir
+    entrypoint: ["/usr/local/bin/litellm-db-backup"]
+    security_opt:
+      - label=disable
+    environment:
+      PGHOST: litellm-db
+      PGUSER: litellm
+      PGDATABASE: litellm
+      PGPASSWORD: ${LITELLM_DB_PASSWORD:?set LITELLM_DB_PASSWORD in .env}
+      BACKUP_SSH_HOST: ${BACKUP_SSH_HOST:-}
+      BACKUP_SSH_PORT: ${BACKUP_SSH_PORT:-22}
+      BACKUP_SSH_USER: ${BACKUP_SSH_USER:-gpubackup}
+      BACKUP_NAME: litellm
+    volumes:
+      - ${DATA_ROOT:-/mnt/data}/litellm-db/backups:/backups
+      - ${TUNNEL_SSH_KEY_FILE:-/mnt/data/reverse-tunnel/id_ed25519}:/run/backup/ssh_key:ro
+      - ${TUNNEL_KNOWN_HOSTS_FILE:-/mnt/data/reverse-tunnel/known_hosts}:/run/backup/known_hosts:ro
+    networks:
+      - gpu-dev-net
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/heartbeat -mmin -3 2>/dev/null | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
 
   deepseek-harness:
     build:

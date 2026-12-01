@@ -90,6 +90,8 @@ jobs:
         python3 -c 'import json, sys; c = json.load(open("development/gpu-dev-machine/profiles.json")); assert c["default"] in c["profiles"]; [sys.exit(f"bad profile {k}") for k, v in c["profiles"].items() if not 0 < v["vllm_gpu_memory_utilization"] <= 0.95 or (v["image"] and not {"name", "model", "args"} <= v["image"].keys())]; print("profiles.json ok:", list(c["profiles"]))'
         bash -n development/scripts/gpu_notebook.sh && ./development/scripts/gpu_notebook.sh --dry-run && ./development/scripts/gpu_notebook.sh --execute --dry-run
         bash -n development/gpu-dev-machine/deepseek-harness/entrypoint.sh && bash -n development/gpu-dev-machine/reverse-tunnel/entrypoint.sh && bash -n development/gpu-dev-machine/log-shipper/entrypoint.sh
+        for f in development/gpu-dev-machine/litellm/entrypoint.sh development/gpu-dev-machine/litellm-db/*.sh; do sh -n "$f" || exit 1; done
+        python3 -c 'import importlib.util as u; s = u.spec_from_file_location("b", "cloud/scripts/bootstrap_vm.py"); m = u.module_from_spec(s); s.loader.exec_module(m); open("/tmp/gpu-backup-receive", "w").write(m.GPU_BACKUP_RECEIVER)' && sh -n /tmp/gpu-backup-receive
         GCP_PROJECT_ID=example-project TAIGA_MEDIA_BUCKET=example-taiga-media STACK_DOMAIN=taiga.example.com TAIGA_DB_HOST=db.example TAIGA_DB_USER=ci TAIGA_DB_PASSWORD=ci TAIGA_ADMIN_PASSWORD=ci cloud/taiga/deploy-cloudrun.sh --dry-run
         BLOG_URL=https://blog.example.com BLOG_ADMIN_EMAIL=ci@example.com BLOG_ADMIN_PASSWORD=ci-pass python3 cloud/scripts/seed_ghost_admin.py --connect-ip 192.0.2.10 --insecure --dry-run
 

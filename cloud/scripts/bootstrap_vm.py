@@ -14,8 +14,9 @@ Converged state:
   * Oracle only: host iptables ACCEPT for tcp/80,443 inserted before Canonical's REJECT rule
     (live + /etc/iptables/rules.v4). Never flushes rules or runs `netfilter-persistent save`.
   * stack-backup@.service/.timer units (run /opt/stacks/.ops/backup_stack.py daily)
-  * with --tunnel-pubkey-file (GPU dev machine): the reverse-tunnel user (loopback listeners only) and the
-    append-only `gpulog` user writing /var/log/gpu-dev/*.log, rotated hourly with a size cap
+  * with --tunnel-pubkey-file (GPU dev machine): the reverse-tunnel user (loopback listeners only), the
+    append-only `gpulog` user writing /var/log/gpu-dev/*.log, rotated hourly with a size cap, and the `gpubackup`
+    user storing the daily LiteLLM database dumps in /var/backups/gpu-dev/<name>/ (put/get/list, newest 14 kept)
 
 Modes:
   --dry-run   print the SSH command and the step list, no connection
@@ -134,6 +135,73 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 """
+# Daily backups from the GPU dev machine (LiteLLM's database: its litellm-db-backup container pushes, and a fresh disk
+# restores from here; same key as the tunnels): a user whose only possible command stores a gzip dump in
+# /var/backups/gpu-dev/<name>/ (newest 14 kept, 128 MiB cap, readable by the adm group), returns the newest one, or
+# lists them.
+DEFAULT_GPU_BACKUP_USER = "gpubackup"
+GPU_BACKUP_DIR = "/var/backups/gpu-dev"
+GPU_BACKUP_RECEIVER_PATH = "/usr/local/bin/gpu-backup-receive"
+GPU_BACKUP_RECEIVER = r"""#!/bin/sh
+# Managed by personal-infra cloud/scripts/bootstrap_vm.py: ForceCommand of the GPU backup user.
+#   put <name>   store stdin (a complete gzip stream, at most 128 MiB) as <name>/<name>-<UTC time>.sql.gz; keep the newest 14
+#   get <name>   write the newest backup to stdout (exit 3 when there is none)
+#   list <name>  list the stored backups and their sizes, newest first
+# <name> is the client's argument reduced to [a-z0-9-] (max 32 chars).
+set -eu
+set -f
+umask 027
+# shellcheck disable=SC2086
+set -- ${SSH_ORIGINAL_COMMAND:-}
+cmd="${1:-}"
+name="$(printf '%s' "${2:-}" | tr -cd 'a-z0-9-' | cut -c1-32)"
+[ -n "$name" ] || { echo "usage: put|get|list <name>" >&2; exit 2; }
+dir="/var/backups/gpu-dev/$name"
+max=134217728
+keep=14
+backups() { ls -1 "$dir" 2>/dev/null | grep -E "^$name-[0-9]{8}T[0-9]{6}Z\.sql\.gz\$" | sort -r || true; }
+case "$cmd" in
+  put)
+    mkdir -p "$dir"
+    tmp="$dir/.incoming.$$"
+    trap 'rm -f "$tmp"' EXIT
+    head -c $((max + 1)) >"$tmp"
+    size="$(wc -c <"$tmp")"
+    [ "$size" -le "$max" ] || { echo "refused: larger than $max bytes" >&2; exit 4; }
+    gzip -t "$tmp" 2>/dev/null || { echo "refused: not a complete gzip stream" >&2; exit 4; }
+    file="$name-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
+    mv "$tmp" "$dir/$file"
+    trap - EXIT
+    backups | tail -n +$((keep + 1)) | while read -r old; do rm -f "$dir/$old"; done
+    echo "stored $file ($size bytes; $(backups | wc -l) kept)"
+    ;;
+  get)
+    latest="$(backups | head -n 1)"
+    [ -n "$latest" ] || { echo "no backup of $name" >&2; exit 3; }
+    exec cat "$dir/$latest"
+    ;;
+  list)
+    backups | while read -r f; do echo "$f $(wc -c <"$dir/$f")"; done
+    ;;
+  *)
+    echo "usage: put|get|list <name>" >&2
+    exit 2
+    ;;
+esac
+"""
+GPU_BACKUP_SSHD_DROPIN_PATH = "/etc/ssh/sshd_config.d/99-personal-infra-gpubackup.conf"
+GPU_BACKUP_SSHD_DROPIN = (
+    "# Managed by personal-infra cloud/scripts/bootstrap_vm.py: daily backups from the GPU machine (put/get/list only)\n"
+    "Match User {user}\n"
+    "\tAllowTcpForwarding no\n"
+    "\tAllowStreamLocalForwarding no\n"
+    "\tPermitTTY no\n"
+    "\tX11Forwarding no\n"
+    "\tAllowAgentForwarding no\n"
+    "\tPermitTunnel no\n"
+    f"\tForceCommand {GPU_BACKUP_RECEIVER_PATH}\n"
+    "Match all\n"
+)
 AUTO_UPGRADES = 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
 BACKUP_SERVICE = """# Managed by personal-infra cloud/scripts/bootstrap_vm.py
 [Unit]
@@ -396,11 +464,13 @@ class Converger:
                 raise RuntimeError(f"sshd -t rejected the tunnel drop-in (removed it): {test.stderr.strip()}")
             self.sh("systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true")
 
-    def gpu_log_user(self, user: str, pubkey: str) -> None:
-        """Append-only log sink for the GPU machine's log-shipper; rotated hourly with a size cap."""
+    def forced_command_user(self, user: str, pubkey: str, label: str, data_dir: str,
+                            receiver_path: str, receiver: str, dropin_path: str, dropin: str) -> None:
+        """Key-only user whose one possible command is `receiver` (sshd ForceCommand), writing into `data_dir`
+        (user:adm, 2750: the adm group can read what it stores)."""
         if self.sh(f"id -u {user}", check=False).returncode == 0:
             self.ok(f"user {user} exists")
-        elif self.change(f"create GPU log user {user}"):
+        elif self.change(f"create {label} user {user}"):
             # A real shell is required for sshd to run the ForceCommand; the Match block allows nothing else.
             self.sh(f"useradd --system --create-home --home-dir /var/lib/{user} --shell /bin/sh {user}")
             self.sh(f"usermod -p '*' {user}")  # no password, not locked: pubkey auth still works
@@ -409,12 +479,23 @@ class Converger:
             ssh_dir = f"{home}/.ssh"
             if self.ensure_file(f"{ssh_dir}/authorized_keys", f"restrict {pubkey.strip()}\n", mode=0o600):
                 self.sh(f"chown -R {user}:{user} {shlex.quote(ssh_dir)} && chmod 700 {shlex.quote(ssh_dir)}")
-            log_dir = self.sh(f"stat -c '%U:%G %a' {GPU_LOG_DIR}", check=False).stdout.strip()
-            if log_dir == f"{user}:adm 2750":
-                self.ok(f"{GPU_LOG_DIR} owned by {user}:adm (2750)")
-            elif self.change(f"create {GPU_LOG_DIR} ({user}:adm, 2750; readable by the adm group)"):
-                self.sh(f"install -d -o {user} -g adm -m 2750 {GPU_LOG_DIR}")
-        self.ensure_file(GPU_LOG_RECEIVER_PATH, GPU_LOG_RECEIVER, mode=0o755)
+            current = self.sh(f"stat -c '%U:%G %a' {data_dir}", check=False).stdout.strip()
+            if current == f"{user}:adm 2750":
+                self.ok(f"{data_dir} owned by {user}:adm (2750)")
+            elif self.change(f"create {data_dir} ({user}:adm, 2750; readable by the adm group)"):
+                self.sh(f"install -d -o {user} -g adm -m 2750 {data_dir}")
+        self.ensure_file(receiver_path, receiver, mode=0o755)
+        if self.ensure_file(dropin_path, dropin.format(user=user)):
+            test = self.sh("sshd -t", check=False)
+            if test.returncode != 0:
+                os.remove(dropin_path)
+                raise RuntimeError(f"sshd -t rejected the {label} drop-in (removed it): {test.stderr.strip()}")
+            self.sh("systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true")
+
+    def gpu_log_user(self, user: str, pubkey: str) -> None:
+        """Append-only log sink for the GPU machine's log-shipper; rotated hourly with a size cap."""
+        self.forced_command_user(user, pubkey, "GPU log", GPU_LOG_DIR, GPU_LOG_RECEIVER_PATH, GPU_LOG_RECEIVER,
+                                 GPU_LOG_SSHD_DROPIN_PATH, GPU_LOG_SSHD_DROPIN)
         changed = self.ensure_file(GPU_LOGROTATE_PATH, GPU_LOGROTATE.format(user=user))
         changed |= self.ensure_file("/etc/systemd/system/gpu-dev-logrotate.service", GPU_LOGROTATE_SERVICE)
         changed |= self.ensure_file("/etc/systemd/system/gpu-dev-logrotate.timer", GPU_LOGROTATE_TIMER)
@@ -424,12 +505,11 @@ class Converger:
             self.ok("gpu-dev-logrotate.timer enabled")
         elif self.change("enable gpu-dev-logrotate.timer"):
             self.sh("systemctl enable --now gpu-dev-logrotate.timer")
-        if self.ensure_file(GPU_LOG_SSHD_DROPIN_PATH, GPU_LOG_SSHD_DROPIN.format(user=user)):
-            test = self.sh("sshd -t", check=False)
-            if test.returncode != 0:
-                os.remove(GPU_LOG_SSHD_DROPIN_PATH)
-                raise RuntimeError(f"sshd -t rejected the GPU log drop-in (removed it): {test.stderr.strip()}")
-            self.sh("systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true")
+
+    def gpu_backup_user(self, user: str, pubkey: str) -> None:
+        """Backup store for the GPU machine's daily LiteLLM database dumps (put/get/list; newest 14 kept)."""
+        self.forced_command_user(user, pubkey, "GPU backup", GPU_BACKUP_DIR, GPU_BACKUP_RECEIVER_PATH,
+                                 GPU_BACKUP_RECEIVER, GPU_BACKUP_SSHD_DROPIN_PATH, GPU_BACKUP_SSHD_DROPIN)
 
     def host_key(self) -> None:
         r = self.sh("ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", check=False)
@@ -457,6 +537,8 @@ def remote_main(args: argparse.Namespace) -> int:
                    else (lambda: conv.ok("no tunnel user requested (--tunnel-pubkey-file)"))),
         ("gpu-logs", (lambda: conv.gpu_log_user(args.gpu_log_user, tunnel_pubkey)) if tunnel_pubkey
                      else (lambda: conv.ok("no GPU log sink requested (--tunnel-pubkey-file)"))),
+        ("gpu-backups", (lambda: conv.gpu_backup_user(args.gpu_backup_user, tunnel_pubkey)) if tunnel_pubkey
+                        else (lambda: conv.ok("no GPU backup store requested (--tunnel-pubkey-file)"))),
         ("firewall", conv.oracle_iptables if args.provider == "oracle" else lambda: conv.ok("GCE: VPC firewall is the perimeter (no host rules)")),
         ("upgrades", lambda: conv.unattended_upgrades(args.reboot_time)),
         ("backups", lambda: conv.backup_units(args.deploy_user, args.backup_stack)),
@@ -514,11 +596,13 @@ def local_main(args: argparse.Namespace) -> int:
     ]
     for stack in args.backup_stack:
         remote_args += ["--backup-stack", stack]
-    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", args.gpu_log_user):
-        print(f"[error] --gpu-log-user must be a valid user name (got {args.gpu_log_user!r})", file=sys.stderr)
-        return 1
+    for flag, value in (("--gpu-log-user", args.gpu_log_user), ("--gpu-backup-user", args.gpu_backup_user)):
+        if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", value):
+            print(f"[error] {flag} must be a valid user name (got {value!r})", file=sys.stderr)
+            return 1
     if tunnel_pubkey:
         remote_args += ["--tunnel-user", args.tunnel_user, "--gpu-log-user", args.gpu_log_user,
+                        "--gpu-backup-user", args.gpu_backup_user,
                         "--tunnel-pubkey-b64", base64.b64encode(tunnel_pubkey.encode()).decode()]
         for listen in tunnel_listens:
             remote_args += ["--tunnel-listen", listen]
@@ -535,7 +619,8 @@ def local_main(args: argparse.Namespace) -> int:
               f"sshd hardening, {'iptables 80/443 (live + rules.v4)' if args.provider == 'oracle' else 'no host firewall'}, "
               f"unattended-upgrades (reboot {args.reboot_time}), backup timers: {', '.join(args.backup_stack) or 'none'}, "
               f"tunnel user: {f'{args.tunnel_user} (listen {chr(44).join(tunnel_listens)})' if tunnel_pubkey else 'none'}, "
-              f"GPU log sink: {f'{args.gpu_log_user} -> {GPU_LOG_DIR} (hourly logrotate, 50M cap)' if tunnel_pubkey else 'none'}")
+              f"GPU log sink: {f'{args.gpu_log_user} -> {GPU_LOG_DIR} (hourly logrotate, 50M cap)' if tunnel_pubkey else 'none'}, "
+              f"GPU backup store: {f'{args.gpu_backup_user} -> {GPU_BACKUP_DIR} (put/get/list, newest 14)' if tunnel_pubkey else 'none'}")
         return 0
 
     print(f"[bootstrap] {'Checking' if args.check else 'Converging'} {args.host} ({args.provider}) ...")
@@ -564,6 +649,7 @@ def main() -> None:
     parser.add_argument("--tunnel-pubkey-file", help="Public key for the restricted reverse-tunnel user (GPU machine -> this VM)")
     parser.add_argument("--tunnel-user", default=DEFAULT_TUNNEL_USER, help=f"Reverse-tunnel user (default: {DEFAULT_TUNNEL_USER})")
     parser.add_argument("--tunnel-listen", action="append", default=[], help=f"Remote listener the tunnel key may open, HOST:PORT (repeatable; default: {' '.join(DEFAULT_TUNNEL_LISTENS)})")
+    parser.add_argument("--gpu-backup-user", default=DEFAULT_GPU_BACKUP_USER, help=f"User storing the GPU machine's daily LiteLLM database backups in {GPU_BACKUP_DIR} with the tunnel key (default: {DEFAULT_GPU_BACKUP_USER}; set up with --tunnel-pubkey-file)")
     parser.add_argument("--gpu-log-user", default=DEFAULT_GPU_LOG_USER, help=f"Append-only user receiving the GPU machine's log stream with the tunnel key (default: {DEFAULT_GPU_LOG_USER}; set up with --tunnel-pubkey-file)")
     parser.add_argument("--identity-file", help="Admin SSH private key")
     parser.add_argument("--host-key-checking", choices=("yes", "accept-new"), default="accept-new", help="StrictHostKeyChecking for the admin connection (default: accept-new)")

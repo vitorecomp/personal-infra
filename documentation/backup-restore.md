@@ -95,3 +95,14 @@ database lives on Neon, so a new VM only needs its `.env` back for the nightly b
    docker compose up -d --wait
    rm -rf /tmp/restore
    ```
+
+## GPU dev machine: LiteLLM's database
+
+Not part of restic. The GPU VM's `litellm-db-backup` container dumps LiteLLM's database (admin UI logins, virtual
+keys, users, spend logs) once a day: the newest 7 stay on the VM's data disk (`/mnt/data/litellm-db/backups`), and each
+one goes to personal-host's restricted `gpubackup` user (`bootstrap_vm.py --tunnel-pubkey-file`), which keeps the
+newest 14 in `/var/backups/gpu-dev/litellm/` (gzip SQL, readable by the `adm` group). Restores are automatic: a replaced
+VM's empty `litellm-db` loads the newest one before it accepts connections. To go back to an older dump, copy it on
+personal-host to a later name so it becomes the newest, e.g.
+`sudo -u gpubackup cp litellm-20261201T040000Z.sql.gz litellm-20261210T000000Z.sql.gz`, and start the VM on an empty disk.
+Details: [`development/README.md`](../development/README.md) (*LiteLLM admin UI & database backups*).

@@ -176,7 +176,7 @@ for key in \
   fi
 done
 
-SERVICES_TO_START=(vllm-server litellm deepseek-harness image-server gpu-switcher)
+SERVICES_TO_START=(vllm-server litellm litellm-db litellm-db-backup deepseek-harness image-server gpu-switcher)
 if [[ "$ENABLE_TUNNELS" == "true" ]]; then
   SERVICES_TO_START+=(litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper)
 fi
@@ -196,6 +196,7 @@ if $DRY_RUN; then
   echo "[dry-run] Step 5b: Deployment profile from ${DATA_ROOT}/gpu-profile/active (switcher UI; default from profiles.json, 8-GPU profiles fall back on 4 GPUs) -> VLLM_GPU_MEMORY_UTILIZATION in .env + gpu-profile/effective for image-server; install gpu-profile + gpu-profile.path"
   echo "[dry-run] Step 5a: Count GPUs (nvidia-smi -L) and set VLLM_TENSOR_PARALLEL_SIZE / VLLM_MAX_MODEL_LEN in .env: 8 / 262144 (>= 8 GPUs) or 4 / 65536 (>= 4); fewer than 4 fails"
   echo "[dry-run] Step 5: sudo TMPDIR=$DATA_ROOT/containers/tmp podman-compose -f compose.yml up -d --build ${SERVICES_TO_START[*]}"
+  echo "[dry-run] Step 5c: litellm-db: wait for postgres (a fresh disk first restores the newest backup from gpubackup@BACKUP_SSH_HOST), re-apply the role password derived from LITELLM_MASTER_KEY, wait for LiteLLM /health/readiness db=connected (admin UI :4000/ui); litellm-db-backup dumps daily to ${DATA_ROOT}/litellm-db/backups + the backup host"
   echo "[dry-run] Step 6: sudo /usr/local/bin/gpu-gcs-sync --fast (persist stack files + .env to the GCS cache; output redacted)"
   echo "[dry-run] Step 7: wait for model: ${WAIT_FOR_MODEL} (vllm-server /health + one LiteLLM chat, timeout ${MODEL_READY_TIMEOUT_SEC}s)"
   $RESUME || echo "[dry-run] Step 8: publish the boot hook (gs://<cache-bucket>/boot-hook/hook.sh) so the next VM boot resumes this revision"
@@ -336,6 +337,10 @@ sudo mkdir -p \
   "${DATA_ROOT}/gpu-profile" \
   "${REMOTE_STACK_DIR}/.deploy"
 sudo chmod 0700 "${DATA_ROOT}/reverse-tunnel"
+# LiteLLM's database: postgres (uid 70 in its alpine image) takes over pgdata itself; the dumps dir is shared by
+# litellm-db (restore marker, known_hosts) and litellm-db-backup, both running as that user.
+sudo install -d -m 0700 "${DATA_ROOT}/litellm-db" "${DATA_ROOT}/litellm-db/pgdata"
+sudo install -d -o 70 -g 70 -m 0700 "${DATA_ROOT}/litellm-db/backups"
 # Directories only (like the VM startup-script): the containers' users must be able to create files in these bind
 # mounts. Never recursive: `chmod -R 1777` made dsh-home/.credentials.yaml world-readable and dsh refuses to start
 # with it ("credentials-local: ... readable beyond its owner (mode 777)"); live it crash-looped 1388 times.
@@ -583,8 +588,12 @@ fi
 # GitHub secrets read below do not exist at boot (set -u aborted on LITELLM_MASTER_KEY in the first bench resume).
 ENV_B64=""
 if ! $RESUME; then
+# LiteLLM's database password, derived from the master key: no extra secret to manage, and the deploy re-applies it to
+# the role after every start (litellm-db-set-password), so rotating LITELLM_MASTER_KEY rotates it too.
+LITELLM_DB_PASSWORD="$(printf 'litellm-db:%s' "$LITELLM_MASTER_KEY" | sha256sum | cut -c1-48)"
 ENV_CONTENT="$(cat <<EOF
 LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+LITELLM_DB_PASSWORD=${LITELLM_DB_PASSWORD}
 HF_TOKEN=${HF_TOKEN:-}
 HF_CACHE_DIR=${DATA_ROOT}/huggingface
 VLLM_CACHE_DIR=${DATA_ROOT}/vllm-cache
@@ -610,6 +619,9 @@ LOG_SSH_HOST=${LOG_SSH_HOST:-${TUNNEL_SSH_HOST:-}}
 LOG_SSH_PORT=${LOG_SSH_PORT:-${TUNNEL_SSH_PORT:-22}}
 LOG_SSH_USER=${LOG_SSH_USER:-gpulog}
 LOG_STREAM=${LOG_STREAM:-gpu-vm}
+BACKUP_SSH_HOST=${BACKUP_SSH_HOST:-${LOG_SSH_HOST:-${TUNNEL_SSH_HOST:-}}}
+BACKUP_SSH_PORT=${BACKUP_SSH_PORT:-${LOG_SSH_PORT:-${TUNNEL_SSH_PORT:-22}}}
+BACKUP_SSH_USER=${BACKUP_SSH_USER:-gpubackup}
 EOF
 )"
 
@@ -762,7 +774,7 @@ cd "${REMOTE_STACK_DIR}"
 # The model server used to be the Ray Serve `ray-server` container; make sure a leftover one cannot hold
 # the GPUs or port 8000.
 sudo podman rm -f ray-server >/dev/null 2>&1 || true
-expected=(vllm-server litellm deepseek-harness image-server gpu-switcher)
+expected=(vllm-server litellm litellm-db litellm-db-backup deepseek-harness image-server gpu-switcher)
 compose_services=()   # empty = every service in compose.yml
 if [[ "$ENABLE_TUNNELS" == "true" ]]; then
   expected+=(litellm-tunnel deepseek-harness-tunnel switcher-tunnel log-shipper)
@@ -883,6 +895,44 @@ if [[ "$(sudo cat "${DATA_ROOT}/gpu-profile/.image-spec" 2>/dev/null)" != "$imag
   echo "$image_spec" | sudo tee "${DATA_ROOT}/gpu-profile/.image-spec" >/dev/null
 fi
 echo "[deploy] vllm-server image: $(sudo podman inspect -f '{{.ImageName}}' vllm-server 2>/dev/null)"
+
+# LiteLLM's database (admin UI logins, keys, spend logs). On a fresh disk litellm-db first restores the newest backup
+# from the backup host (it retries an unreachable host on its own) and only then listens on TCP. Re-apply the role
+# password derived from LITELLM_MASTER_KEY (the postgres image only sets it when it initializes a data dir), then wait
+# for LiteLLM to report the database connected (it waits for litellm-db, then applies its schema migrations).
+db_lines() { sudo podman logs litellm-db 2>&1 | grep -E '^\[litellm-db\]' | tail -n "$1" | sed 's/^/    /' || true; }
+redact_db() { sed -E 's#(postgres(ql)?://[^:/@]+:)[^@]+@#\1<redacted>@#g; s/sk-[A-Za-z0-9_-]{16,}/sk-<redacted>/g'; }
+echo "[deploy] Waiting for litellm-db (a fresh disk restores its newest backup from the backup host first)..."
+db_ready=false
+for _ in $(seq 1 90); do
+  if sudo podman exec litellm-db pg_isready -q -h 127.0.0.1 -U litellm -d litellm >/dev/null 2>&1; then
+    db_ready=true
+    break
+  fi
+  sleep 10
+done
+if ! $db_ready; then
+  echo "[error] litellm-db does not accept connections after 15 min; its last lines:" >&2
+  db_lines 8 >&2
+  exit 1
+fi
+db_lines 2
+if ! sudo podman exec litellm-db litellm-db-set-password; then
+  echo "[error] Could not apply the database password (derived from LITELLM_MASTER_KEY) to litellm-db." >&2
+  exit 1
+fi
+db_state=""
+for _ in $(seq 1 60); do
+  db_state="$(curl -s --max-time 5 http://127.0.0.1:4000/health/readiness 2>/dev/null || true)"
+  [[ "$db_state" == *'"db":"connected"'* ]] && break
+  sleep 10
+done
+if [[ "$db_state" != *'"db":"connected"'* ]]; then
+  echo "[error] LiteLLM does not report its database connected after 10 min (readiness: ${db_state:-no answer}); last lines:" >&2
+  sudo podman logs --tail 40 litellm 2>&1 | grep -vE '^\s*$' | tail -n 12 | cut -c1-250 | redact_db | sed 's/^/    /' >&2 || true
+  exit 1
+fi
+echo "[ok] LiteLLM's database is connected: admin UI on :4000/ui (user admin, password LITELLM_MASTER_KEY); litellm-db-backup dumps it daily to ${DATA_ROOT}/litellm-db/backups and the backup host."
 
 # A tunnel that cannot connect still looks "running" for a moment: autossh exits when the first ssh attempt
 # fails within its gate time and podman restarts it. Let them settle, then require no restarts.

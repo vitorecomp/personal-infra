@@ -14,7 +14,8 @@ development/
 │   ├── compose.yml                   # Stack definition; all model, TP, memory & KV-cache parameters live directly here
 │   ├── .env.example                  # Runtime .env template written on the GPU VM (mode 0600) by deploy_gpu_stack.sh
 │   ├── compose.yml → vllm-server     # vLLM OpenAI server (image only) serving full unquantized DeepSeek-V4.1-Flash
-│   ├── litellm/                      # LiteLLM OpenAI-compatible proxy (:4000) backed by vllm-server (:8000)
+│   ├── litellm/                      # LiteLLM OpenAI-compatible proxy (:4000) backed by vllm-server (:8000); admin UI on :4000/ui
+│   ├── litellm-db/                   # Postgres 17 for LiteLLM's admin UI + its daily backup job (restore on a fresh disk from personal-host)
 │   ├── deepseek-harness/             # DeepSeek Harness web UI (:3080 Caddy front, passwordless -> 127.0.0.1:3081), default model = private LiteLLM route
 │   ├── reverse-tunnel/               # Optional autossh reverse-SSH tunnel containers for LiteLLM, DeepSeek Harness & the profile switcher
 │   ├── profiles.json                 # Deployment profiles (DeepSeek only, or + one image model) picked in the switcher UI
@@ -253,7 +254,9 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 | Service in [`compose.yml`](./gpu-dev-machine/compose.yml) | GPU VM Port | Local Storage on `/mnt/data` & Regional GCS Cache | Role & Configuration |
 | :--- | :--- | :--- | :--- |
 | **`vllm-server`** | `127.0.0.1:8000` (OpenAI API) | `/mnt/data/huggingface` *(synced ↔ `gs://$CACHE_BUCKET/huggingface/`)* + `/mnt/data/vllm-cache` *(local JIT cache)* | `vllm serve` serving full unquantized `deepseek-ai/DeepSeek-V4.1-Flash` (tensor parallel size = GPU count, 4 or 8, all weights in VRAM, Engram tables in host RAM, DSpark speculative decoding, `--gpu-memory-utilization=0.95`, `--kv-cache-dtype=fp8`, context window `--max-model-len` 262144 on 8 GPUs / 65536 on 4 (set with the TP size); measured results and rejected options under *vLLM performance* below). **All model & memory parameters are version-controlled directly in [`compose.yml`](./gpu-dev-machine/compose.yml)**—not pipeline variables. |
-| **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. |
+| **`litellm`** | `127.0.0.1:4000` | — | OpenAI-compatible gateway authenticated with `LITELLM_MASTER_KEY`, routing model aliases to `http://vllm-server:8000/v1`. Admin UI on `:4000/ui`: user `admin`, password `LITELLM_MASTER_KEY`. |
+| **`litellm-db`** | — (podman network only) | `/mnt/data/litellm-db/pgdata` *(not in GCS: restored from personal-host)* | Postgres 17 holding the admin UI's logins, virtual keys, users and spend logs (LiteLLM migrates the schema at start). Password derived from `LITELLM_MASTER_KEY` (re-applied by every deploy). On an empty data dir (a replaced VM), its first start loads the newest backup from personal-host before it accepts connections; see *LiteLLM admin UI & database backups* below. |
+| **`litellm-db-backup`** | Outbound SSH | `/mnt/data/litellm-db/backups` (newest 7 dumps) | One `pg_dump` a day (gzip), kept on the data disk and pushed to `BACKUP_SSH_USER@BACKUP_SSH_HOST` (default `gpubackup@TUNNEL_SSH_HOST`, same key as the tunnels), which keeps the newest 14 in `/var/backups/gpu-dev/litellm/`. |
 | **`deepseek-harness`** | `127.0.0.1:3080` | `/mnt/data/deepseek-harness/{dsh-home,workspace}` *(synced ↔ `gs://$CACHE_BUCKET/deepseek-harness/`)* | Runs `@deepseek-ai/dsh` web UI (`127.0.0.1:3081` behind a Caddy front on container `0.0.0.0:3080` that logs you in without a password), with the private `litellm` route (`http://litellm:4000/v1`, `LITELLM_MASTER_KEY`) as its default model. |
 | **`litellm-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_LITELLM_PORT` → `litellm:4000`. |
 | **`deepseek-harness-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel` *(synced ↔ `gs://$CACHE_BUCKET/reverse-tunnel/`)* | Started only when `ENABLE_REVERSE_TUNNELS=true`; `autossh` reverse-forwards `TUNNEL_SSH_HOST:REMOTE_HARNESS_PORT` → `deepseek-harness:3080`. |
@@ -456,7 +459,8 @@ ssh -N -L 3080:127.0.0.1:3080 -L 4000:127.0.0.1:4000 -L 3090:127.0.0.1:3090 ubun
 One-time setup:
 
 ```bash
-# 1. personal-host: a no-shell `tunnel` user whose key may only open 127.0.0.1:4000 and 127.0.0.1:3080
+# 1. personal-host: a no-shell `tunnel` user whose key may only open 127.0.0.1:4000, :3080 and :3090, plus the
+#    gpulog (log stream) and gpubackup (LiteLLM database backups) users with the same key
 python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<vm-ip> --provider gce --deploy-pubkey-file ~/.ssh/taiga_deploy.pub \
   --tunnel-pubkey-file ~/.ssh/gpu_tunnel_ed25519.pub --swap-gb 3 --backup-stack personal-blog --backup-stack taiga
 # 2. development/.env: ENABLE_REVERSE_TUNNELS=true, TUNNEL_SSH_HOST=<vm-ip>, TUNNEL_SSH_USER=tunnel,
@@ -471,6 +475,19 @@ Both ports are closed while the GPU machine is stopped or preempted; autossh rec
 (OpenAI-compatible provider `litellm`, 8192 output, default model; the context window is read from the gateway: 262144
 on 8 GPUs, 65536 on 4, so re-run it after `deploy.sh --gpus`) with the key in a mode-0600 file;
 `--check` verifies the models and one tool call through the gateway. Then just run `opencode`.
+
+**LiteLLM admin UI & database backups.** Open `http://127.0.0.1:4000/ui` (through the `-L 4000` forward) and sign in
+as `admin` with `LITELLM_MASTER_KEY` (`grep '^LITELLM_MASTER_KEY=' development/.env`). The UI keeps its data in the
+`litellm-db` Postgres on the VM's data disk (`/mnt/data/litellm-db/pgdata`), and `litellm-db-backup` dumps it once a
+day: the newest 7 stay in `/mnt/data/litellm-db/backups`, and each one is pushed to personal-host, where the restricted
+`gpubackup` user (`bootstrap_vm.py --tunnel-pubkey-file`; it can only `put`, `get` the newest, or `list`) keeps the newest
+14 in `/var/backups/gpu-dev/litellm/` (readable by the `adm` group). A replaced VM starts with an empty disk: `litellm-db`
+then fetches the newest backup from personal-host and loads it in one transaction before it accepts connections, so
+at most a day of UI changes and spend logs is lost. If personal-host cannot be reached it retries (the container restarts
+and starts the initialization over) instead of starting empty; with no backup there yet, or with tunnels disabled,
+it starts empty. To go back to an older backup, copy it on personal-host to a newer name so it becomes the newest
+(`sudo -u gpubackup cp <file> /var/backups/gpu-dev/litellm/litellm-<later UTC time>.sql.gz`): the next start on an
+empty disk loads it.
 
 **Harness login (passwordless).** Open `http://127.0.0.1:3080/` (on personal-host, or through
 `ssh -N -L 3080:127.0.0.1:3080 ubuntu@<vm-ip>`) and you land in the UI; `/login` is an alias. The only gate is SSH:

@@ -68,7 +68,7 @@ personal-infra/
 │   │   └── compose.local.yml               # Local dev compose stack (127.0.0.1:8080)
 │   └── scripts/
 │       ├── sync_github_secrets.py          # Syncs private domains, emails & GCP IDs from root `.env` to GitHub Secrets via `gh`
-│       ├── bootstrap_vm.py                 # Idempotent host setup over SSH (Docker, deploy user, swap, sshd, firewall, backup timers, optional GPU reverse-tunnel user + append-only `gpulog` sink in /var/log/gpu-dev with hourly logrotate)
+│       ├── bootstrap_vm.py                 # Idempotent host setup over SSH (Docker, deploy user, swap, sshd, firewall, backup timers, optional GPU reverse-tunnel user + append-only `gpulog` sink in /var/log/gpu-dev with hourly logrotate + `gpubackup` put/get/list store in /var/backups/gpu-dev)
 │       ├── deploy_stack.py                 # rsync + remote .env preflight + compose pull/up --wait (never builds) + HTTPS check (CI & local)
 │       ├── backup_stack.py                 # Runs on the VM: DB dump + volumes -> restic in gs://$BACKUP_BUCKET
 │       ├── tf_apply_retry.sh               # Retries plan+apply on OCI 'Out of host capacity' (refuses destructive plans)
@@ -77,7 +77,8 @@ personal-infra/
 │       └── configure_ai_spend_cap.py       # Idempotently configures GCP Cloud Billing Spend Cap budgets for AI services
 ├── development/                            # Cloud & on-prem GPU development machine provisioning & Podman stack
 │   ├── README.md, .env.example             # Full GPU workflow runbook & template for gitignored `development/.env`
-│   ├── gpu-dev-machine/                    # Podman + podman-compose stack (vllm-server DeepSeek-V4.1-Flash, litellm, deepseek-harness, image-server, gpu-switcher, tunnels, log-shipper)
+│   ├── gpu-dev-machine/                    # Podman + podman-compose stack (vllm-server DeepSeek-V4.1-Flash, litellm + litellm-db, deepseek-harness, image-server, gpu-switcher, tunnels, log-shipper)
+│   │   ├── litellm-db/                     # Postgres for LiteLLM's admin UI: daily pg_dump to /mnt/data + personal-host (gpubackup), restored from there on a fresh disk
 │   │   ├── profiles.json                   # Deployment profiles: DeepSeek only (vLLM 0.95) or + Qwen-Image-2.1-Turbo / FLUX.2-klein-9B / Krea 2 Turbo (vLLM 0.70, 8 GPUs)
 │   │   ├── image-server/                   # vllm-omni entrypoint: serves the effective profile's image model (read at start) or idles
 │   │   ├── switcher/                       # Private profile switcher UI + JSON API (stdlib Python; :3090 via the third reverse tunnel)
@@ -133,6 +134,7 @@ personal-infra/
 - VM app secrets live only in `/opt/stacks/<stack>/.env` (mode 0600). CI writes only the keys it passes with `deploy_stack.py --sync-env` (`GHOST_IMAGE`, Taiga's `TAIGA_DB_*`); the preflight prints key names, never values. Add new keys to `.env.example` (`__generate__` / `__required__` placeholders).
 - New or renamed scripts in `cloud/scripts/` need a matching `--dry-run` line in `.github/workflows/ci.yml`.
 - GPU deployment profiles: add or change a profile only in `development/gpu-dev-machine/profiles.json` (vLLM share + image model + vllm-omni flags). The switcher UI may only name a profile from it; `gpu-profile apply` and pipeline deploys share the stack lock (`/mnt/data/gpu-profile/.lock`). Image routes in LiteLLM stay `openai/` models: diffusion settings travel in `extra_body`.
+- LiteLLM's database (`litellm-db`): its data lives only on the GPU VM's data disk plus the daily dumps on personal-host (`gpubackup`, newest 14). A fresh `litellm-db` must restore from there or retry; it must never start empty while the backup host is unreachable (the next daily push would rotate out good dumps). Its password is derived from `LITELLM_MASTER_KEY` in `deploy_gpu_stack.sh`: never add a separate secret for it.
 - GPU VM (`development/infra/gcp/main.tf` startup script): it only brings the machine up and makes the runner operational (health probe, data disk, runner user/packages, NVIDIA driver, runner, and the generic failsafe boot hook). Everything else (Podman/CDI setup, GCS restore + sync, the stack, `log-shipper`) belongs in `development/scripts/deploy_gpu_stack.sh`, so stack or model changes ship through the pipeline and never need `deploy.sh` (a template change replaces the VM).
 
 ### 5. Code Style & Dependencies
