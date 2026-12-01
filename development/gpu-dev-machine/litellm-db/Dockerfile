@@ -9,8 +9,7 @@ COPY backup-host.sh /usr/local/lib/litellm-db/backup-host.sh
 COPY entrypoint.sh /usr/local/bin/litellm-db-entrypoint
 COPY restore-from-backup-host.sh /docker-entrypoint-initdb.d/10-restore-from-backup-host.sh
 COPY backup.sh /usr/local/bin/litellm-db-backup
-COPY set-password.sh /usr/local/bin/litellm-db-set-password
-RUN chmod 0755 /usr/local/bin/litellm-db-entrypoint /usr/local/bin/litellm-db-backup /usr/local/bin/litellm-db-set-password \
+RUN chmod 0755 /usr/local/bin/litellm-db-entrypoint /usr/local/bin/litellm-db-backup \
       /docker-entrypoint-initdb.d/10-restore-from-backup-host.sh
 
 ENTRYPOINT ["/usr/local/bin/litellm-db-entrypoint"]

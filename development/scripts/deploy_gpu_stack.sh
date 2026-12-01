@@ -196,7 +196,7 @@ if $DRY_RUN; then
   echo "[dry-run] Step 5b: Deployment profile from ${DATA_ROOT}/gpu-profile/active (switcher UI; default from profiles.json, 8-GPU profiles fall back on 4 GPUs) -> VLLM_GPU_MEMORY_UTILIZATION in .env + gpu-profile/effective for image-server; install gpu-profile + gpu-profile.path"
   echo "[dry-run] Step 5a: Count GPUs (nvidia-smi -L) and set VLLM_TENSOR_PARALLEL_SIZE / VLLM_MAX_MODEL_LEN in .env: 8 / 262144 (>= 8 GPUs) or 4 / 65536 (>= 4); fewer than 4 fails"
   echo "[dry-run] Step 5: sudo TMPDIR=$DATA_ROOT/containers/tmp podman-compose -f compose.yml up -d --build ${SERVICES_TO_START[*]}"
-  echo "[dry-run] Step 5c: litellm-db: wait for postgres (a fresh disk first restores the newest backup from gpubackup@BACKUP_SSH_HOST), re-apply the role password derived from LITELLM_MASTER_KEY, wait for LiteLLM /health/readiness db=connected (admin UI :4000/ui); litellm-db-backup dumps daily to ${DATA_ROOT}/litellm-db/backups + the backup host"
+  echo "[dry-run] Step 5c: litellm-db: wait for postgres (a fresh disk first restores the newest backup from gpubackup@BACKUP_SSH_HOST), role password derived from LITELLM_MASTER_KEY (set by litellm-db at start, masked in the Actions log), wait for LiteLLM /health/readiness db=connected (admin UI :4000/ui); litellm-db-backup dumps daily to ${DATA_ROOT}/litellm-db/backups + the backup host"
   echo "[dry-run] Step 6: sudo /usr/local/bin/gpu-gcs-sync --fast (persist stack files + .env to the GCS cache; output redacted)"
   echo "[dry-run] Step 7: wait for model: ${WAIT_FOR_MODEL} (vllm-server /health + one LiteLLM chat, timeout ${MODEL_READY_TIMEOUT_SEC}s)"
   $RESUME || echo "[dry-run] Step 8: publish the boot hook (gs://<cache-bucket>/boot-hook/hook.sh) so the next VM boot resumes this revision"
@@ -588,9 +588,11 @@ fi
 # GitHub secrets read below do not exist at boot (set -u aborted on LITELLM_MASTER_KEY in the first bench resume).
 ENV_B64=""
 if ! $RESUME; then
-# LiteLLM's database password, derived from the master key: no extra secret to manage, and the deploy re-applies it to
-# the role after every start (litellm-db-set-password), so rotating LITELLM_MASTER_KEY rotates it too.
-LITELLM_DB_PASSWORD="$(printf 'litellm-db:%s' "$LITELLM_MASTER_KEY" | sha256sum | cut -c1-48)"
+# LiteLLM's database password, derived from the master key: no extra secret to manage, and litellm-db applies it to
+# the role at every start, so rotating LITELLM_MASTER_KEY (or the "-v2" label, as after the 8312d17 deploy printed
+# the v1 value) rotates it too. podman-compose echoes every `podman run` with its -e values: mask it in the Actions log.
+LITELLM_DB_PASSWORD="$(printf 'litellm-db-v2:%s' "$LITELLM_MASTER_KEY" | sha256sum | cut -c1-48)"
+[[ "${GITHUB_ACTIONS:-}" == "true" ]] && echo "::add-mask::${LITELLM_DB_PASSWORD}"
 ENV_CONTENT="$(cat <<EOF
 LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
 LITELLM_DB_PASSWORD=${LITELLM_DB_PASSWORD}
@@ -897,9 +899,9 @@ fi
 echo "[deploy] vllm-server image: $(sudo podman inspect -f '{{.ImageName}}' vllm-server 2>/dev/null)"
 
 # LiteLLM's database (admin UI logins, keys, spend logs). On a fresh disk litellm-db first restores the newest backup
-# from the backup host (it retries an unreachable host on its own) and only then listens on TCP. Re-apply the role
-# password derived from LITELLM_MASTER_KEY (the postgres image only sets it when it initializes a data dir), then wait
-# for LiteLLM to report the database connected (it waits for litellm-db, then applies its schema migrations).
+# from the backup host (it retries an unreachable host on its own) and only then listens on TCP; on an existing data dir
+# it first sets the role password from .env (litellm-db/entrypoint.sh). Then wait for LiteLLM to report the database
+# connected (it waits for litellm-db, then applies its schema migrations).
 db_lines() { sudo podman logs litellm-db 2>&1 | grep -E '^\[litellm-db\]' | tail -n "$1" | sed 's/^/    /' || true; }
 redact_db() { sed -E 's#(postgres(ql)?://[^:/@]+:)[^@]+@#\1<redacted>@#g; s/sk-[A-Za-z0-9_-]{16,}/sk-<redacted>/g'; }
 echo "[deploy] Waiting for litellm-db (a fresh disk restores its newest backup from the backup host first)..."
@@ -917,10 +919,6 @@ if ! $db_ready; then
   exit 1
 fi
 db_lines 2
-if ! sudo podman exec litellm-db litellm-db-set-password; then
-  echo "[error] Could not apply the database password (derived from LITELLM_MASTER_KEY) to litellm-db." >&2
-  exit 1
-fi
 db_state=""
 for _ in $(seq 1 60); do
   db_state="$(curl -s --max-time 5 http://127.0.0.1:4000/health/readiness 2>/dev/null || true)"

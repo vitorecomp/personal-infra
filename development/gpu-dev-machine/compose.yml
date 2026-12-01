@@ -146,7 +146,7 @@ services:
     environment:
       POSTGRES_USER: litellm
       POSTGRES_DB: litellm
-      # Derived from LITELLM_MASTER_KEY by deploy_gpu_stack.sh, which re-applies it to the role after every start.
+      # Derived from LITELLM_MASTER_KEY by deploy_gpu_stack.sh; entrypoint.sh applies it to the role at every start.
       POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?set LITELLM_DB_PASSWORD in .env}
       BACKUP_SSH_HOST: ${BACKUP_SSH_HOST:-}
       BACKUP_SSH_PORT: ${BACKUP_SSH_PORT:-22}
