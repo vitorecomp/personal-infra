@@ -118,7 +118,7 @@ def message(prev: str | None, new: str, state: dict[str, Any], info: dict[str, A
     """The notification for a confirmed transition, or None when it stays silent (ready -> up)."""
     details = describe(info)
     if prev is None:
-        return {"title": "GPU watch started", "priority": "2", "tags": "eyes",
+        return {"title": "GPU watch started", "priority": "3", "tags": "eyes",  # low (2) is silent on Android
                 "body": f"Watching the GPU dev machine: it is {new.upper()} now." + (f" ({details})" if details else "")}
     if new == "down":
         up_for = f" after being up for {duration(now - state['up_since'])}" if state.get("up_since") else ""
@@ -250,7 +250,7 @@ def main() -> int:
         log("[error] NTFY_CHANNEL is not set")
         return 2
     if args.test_notify:
-        ok = args.dry_run or publish(server, topic, token, {"title": "GPU watch test", "priority": "2", "tags": "test_tube",
+        ok = args.dry_run or publish(server, topic, token, {"title": "GPU watch test", "priority": "3", "tags": "test_tube",
                                                            "body": "Test notification from personal-host."}, time.time())
         log("test notification " + ("(dry-run)" if args.dry_run else "sent" if ok else "FAILED"))
         return 0 if ok else 1
