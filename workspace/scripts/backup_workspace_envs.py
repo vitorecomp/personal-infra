@@ -7,7 +7,7 @@ Behavior:
    files while always recording paths relative to the workspace root (POSIX format).
 2. Skips symlinks, `.zip` archives, template/backup suffixes (`.example`, `.sample`,
    `.template`, `.dist`, `.bak`, `.swp`, `.orig`, `.tmp`), and heavy/VCS/cache directories
-   while preserving hidden configuration directories such as `.agents/skills/taiga/.env`.
+   while preserving hidden configuration directories such as `.agents/skills/<skill>/.env`.
 3. Supports two idempotent backup targets (individually or together):
    - `--zip [PATH]`: writes an atomic mode-`0600` zip archive containing each `.env` at its
      workspace-relative path plus `_manifest.json`. Always ensures Git ignores the archive

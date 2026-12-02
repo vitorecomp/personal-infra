@@ -1,6 +1,6 @@
 # Backup & Restore
 
-The GCE VM `personal-host` backs up both stacks with [`cloud/scripts/backup_stack.py`](../cloud/scripts/backup_stack.py),
+The GCE VM `personal-host` backs up the blog stack with [`cloud/scripts/backup_stack.py`](../cloud/scripts/backup_stack.py),
 shipped to `/opt/stacks/.ops/` by `deploy_stack.py` and run daily (03:17 UTC ± 15 min) by the
 `stack-backup@<stack>.timer` unit that `bootstrap_vm.py` installs.
 
@@ -11,7 +11,6 @@ of the `stack-backup-writer` service account (S3-compatible API), one key per VM
 | Stack | VM | What is backed up | restic repository |
 | :--- | :--- | :--- | :--- |
 | `personal-blog` | GCE e2-micro | `mysqldump` of the local `ghost` MySQL, volume `personal-blog_ghost-content`, `.env` | `s3:https://storage.googleapis.com/<BACKUP_BUCKET>/personal-blog` |
-| `taiga` | runs on Cloud Run; backed up from the VM | `pg_dump -Fc` of the **Neon** `taiga` database (`postgres:15` client), mirror of `gs://$TAIGA_MEDIA_BUCKET`, volume `edge_caddy-data`, `.env` | `s3:https://storage.googleapis.com/<BACKUP_BUCKET>/taiga` |
 
 - restic encrypts everything client-side with `RESTIC_PASSWORD`, which lives in the VM `.env` **and in your
   password manager** (the `.env` copy inside the snapshots is useless without it).
@@ -19,6 +18,8 @@ of the `stack-backup-writer` service account (S3-compatible API), one key per VM
 - The newest 7 dumps also stay on the VM in `/var/backups/stacks/<stack>/` for quick restores.
 - The one-off migration exports and archives (final dumps + content of the legacy GCP stack, restorable with `mysql` / `pg_restore`) are kept under
   `gs://$BACKUP_BUCKET/migration/<stack>/export-<timestamp>/` (outside the restic repositories).
+- Taiga's restic repository and migration exports were deleted with Taiga on 2026-12-02 (offline copy kept by the owner;
+  code at git tag `taiga-final`). `backup_stack.py` keeps its generic remote-Postgres and GCS-mirror modes.
 - Optional: set `BACKUP_PING_URL` (e.g. healthchecks.io) in the `.env` to get alerted when a daily run is missed.
 
 ## Setup (once per VM)
@@ -52,21 +53,12 @@ docker compose stop ghost
 gunzip -c /var/backups/stacks/personal-blog/personal-blog-db-<ts>.sql.gz \
   | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot ghost'
 docker compose up -d --wait
-
-# Taiga's database is on Neon (no compose stack on the VM): restore with a postgres:15 client using the
-# TAIGA_DB_* values from /opt/stacks/taiga/.env. Cloud Run keeps serving; requests may fail during the restore.
-cd /opt/stacks/taiga && set -a && . ./.env && set +a
-docker run --rm -i -e PGPASSWORD="$TAIGA_DB_PASSWORD" -e PGSSLMODE="${TAIGA_DB_SSLMODE:-require}" postgres:15.19-alpine \
-  pg_restore -h "$TAIGA_DB_HOST" -p "${TAIGA_DB_PORT:-5432}" -U "$TAIGA_DB_USER" -d "$TAIGA_DB_NAME" \
-  --clean --if-exists --no-owner --no-acl < /var/backups/stacks/taiga/taiga-db-<ts>.dump
-# media: gcloud storage rsync <restored taiga-media dir> "gs://$TAIGA_MEDIA_BUCKET"   (from a workstation)
 ```
 
 ### Full restore from restic (new VM or lost disk)
 
 For the blog, the old `.env` must be in place **before** the stack starts for the first time: MySQL stores the
-passwords from the first boot inside its data volume, and the dump only matches the old credentials. Taiga's
-database lives on Neon, so a new VM only needs its `.env` back for the nightly backups.
+passwords from the first boot inside its data volume, and the dump only matches the old credentials.
 
 1. `terraform apply` (the reserved/static IP is kept) and `bootstrap_vm.py`.
 2. On the VM, restore the newest snapshot. `RESTIC_PASSWORD` comes from your password manager; the bucket
@@ -87,7 +79,7 @@ database lives on Neon, so a new VM only needs its `.env` back for the nightly b
 
    ```bash
    cd /opt/stacks/<stack>
-   docker compose stop ghost            # blog only; Taiga's DB restore is the Neon command above
+   docker compose stop ghost
    for vol in /tmp/restore/backup/volumes/*; do
      docker run --rm -v "$vol":/src:ro -v "$(basename "$vol")":/dst alpine:3.24.4 sh -c 'cp -a /src/. /dst/'
    done

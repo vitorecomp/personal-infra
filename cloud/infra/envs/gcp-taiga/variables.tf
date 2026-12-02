@@ -1,5 +1,5 @@
 variable "project_id" {
-  description = "GCP project for the VM, Cloud Run service, and buckets"
+  description = "GCP project for the VM and the backup bucket"
   type        = string
 }
 
@@ -39,15 +39,5 @@ variable "enable_snapshots" {
 
 variable "backup_bucket_name" {
   description = "Globally unique GCS bucket that receives the restic backups of every compose stack"
-  type        = string
-}
-
-variable "taiga_media_bucket_name" {
-  description = "Globally unique GCS bucket mounted into the Taiga Cloud Run service for uploads"
-  type        = string
-}
-
-variable "github_repository_id" {
-  description = "Numeric ID of github.com/vitorecomp/personal-infra (gh api repos/vitorecomp/personal-infra -q .id); the only repo allowed to deploy"
   type        = string
 }

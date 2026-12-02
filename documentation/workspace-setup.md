@@ -6,7 +6,7 @@ This document covers the local `~/workspace` orchestration tools located under [
 
 ## 1. Overview
 
-The `workspace/` domain maintains a single source-of-truth JSON inventory of all `vitorecomp` GitHub repositories ([`workspace/documentation/repo_stats.json`](../workspace/documentation/repo_stats.json)) and automatically organizes and clones repositories into `~/workspace/<folder>/<name>`.
+The `workspace/` domain maintains a single source-of-truth JSON inventory of all `vitorecomp` GitHub repositories ([`workspace/documentation/repo_stats.json`](../workspace/documentation/repo_stats.json)) and automatically organizes and clones repositories into `~/workspace/<folder>/<name>`. Project tracking moved from Taiga to Plane Cloud on 2026-12-02 (no Plane tooling in this repo; the Taiga scripts and their one-off migration script are at git tag `taiga-final`).
 
 ---
 
@@ -90,55 +90,7 @@ python3 workspace/scripts/scan_repo_secrets.py --install-hook
 python3 workspace/scripts/scan_repo_secrets.py personal
 ```
 
-### 3.4.1 Migrating Taiga to Plane (`migrate_taiga_to_plane.py`)
-
-Copies every Taiga project into the Plane workspace `PLANE_WORKSPACE_SLUG` (`PLANE_TOKEN`, optional `PLANE_API_URL` in the
-gitignored root `.env`): projects (identifier derived from the name, private → secret), sprints → cycles, user stories →
-work items (state, story points → a "Story points" estimate, tags → labels, assignee), tasks → sub-work items. Every
-object carries `external_source=taiga` + an `external_id`, so re-runs create nothing twice and only fill gaps. Plane rejects
-new items in an ended cycle, so cycles are filled first and dated last. Ran on 2026-12-02: 83 projects, 6 cycles,
-107 work items. Plane sets `completed_at` to the migration time; the original dates are in each item's last line.
-
-```bash
-python3 workspace/scripts/migrate_taiga_to_plane.py --dry-run          # reads both systems, prints every write
-python3 workspace/scripts/migrate_taiga_to_plane.py --project go-ls    # one project (repeatable)
-python3 workspace/scripts/migrate_taiga_to_plane.py                    # all projects
-```
-
-### 3.5 Enrolling GitHub Repositories on Taiga (`enroll_taiga_projects.py`)
-
-Reads `repo_stats.json`, optionally fetches live GitHub descriptions/topics, and idempotently creates corresponding projects on the Taiga server (`$TAIGA_URL` from gitignored root `.env`) via the Taiga REST API (`/api/v1/projects`).
-
-```bash
-# Preview repositories that would be enrolled on Taiga (safe, read-only)
-python3 workspace/scripts/enroll_taiga_projects.py --dry-run
-
-# Preview only repositories in a specific workspace category folder (e.g., personal)
-python3 workspace/scripts/enroll_taiga_projects.py personal --dry-run
-
-# Enroll all non-fork repositories assigned a folder in repo_stats.json
-TAIGA_ADMIN_PASSWORD=<your_taiga_password> python3 workspace/scripts/enroll_taiga_projects.py
-
-# Enroll only 'personal' folder repositories (or a single repo with --repo)
-TAIGA_ADMIN_PASSWORD=<your_taiga_password> python3 workspace/scripts/enroll_taiga_projects.py personal
-TAIGA_ADMIN_PASSWORD=<your_taiga_password> python3 workspace/scripts/enroll_taiga_projects.py --repo personal-infra
-```
-
-### 3.6 Managing Taiga via CLI & Agent Skill (`taiga_cli.py`)
-
-[`workspace/scripts/taiga_cli.py`](../workspace/scripts/taiga_cli.py) (along with the agent skill in [`.agents/skills/taiga/SKILL.md`](../.agents/skills/taiga/SKILL.md) and [`.agents/skills/taiga/scripts/taiga_cli.py`](../.agents/skills/taiga/scripts/taiga_cli.py)) provides CLI subcommands for managing projects, Scrum sprints, user stories, tasks, issues, epics, and wiki pages on `$TAIGA_URL`:
-
-```bash
-# List projects in display order or inspect a single project
-python3 workspace/scripts/taiga_cli.py projects list
-python3 workspace/scripts/taiga_cli.py projects get personal-infra
-
-# Create a Scrum sprint and a user story
-python3 workspace/scripts/taiga_cli.py sprints create personal-infra --name "Sprint 1" --start 2026-11-01 --end 2026-11-15
-python3 workspace/scripts/taiga_cli.py stories create personal-infra --subject "Add feature" --points 3 --sprint "Sprint 1"
-```
-
-### 3.7 Backing Up & Restoring Workspace `.env` Files (`workspace_envs.sh`)
+### 3.5 Backing Up & Restoring Workspace `.env` Files (`workspace_envs.sh`)
 
 [`workspace/scripts/workspace_envs.sh`](../workspace/scripts/workspace_envs.sh) is the primary CLI entrypoint for backing up (`--backup`, default) and restoring (`--restore`) local environment files across `~/workspace` (overridable via `--workspace PATH` or `WORKSPACE_DIR`).
 
@@ -149,7 +101,7 @@ The wrapper executes the underlying zero-dependency Python 3.10+ scripts ([`back
 
 #### Discovery Rules (`backup_workspace_envs.py`)
 - Recursively scans `~/workspace` (or an optional category `folder` such as `personal` or `work`, while always recording paths relative to the workspace root like `personal/personal-infra/.env`).
-- Captures `.env` and non-template `.env.*` files—including hidden configuration paths such as `.agents/skills/taiga/.env`—while automatically skipping:
+- Captures `.env` and non-template `.env.*` files—including hidden configuration paths such as `development/.env`—while automatically skipping:
   - Template and temporary suffixes (`.example`, `.sample`, `.template`, `.dist`, `.bak`, `.swp`, `.orig`, `.tmp`).
   - Heavy VCS, dependency, build, and cache directories (`.git`, `node_modules`, `.venv`, `venv`, `.terraform`, `dist`, `build`, `__pycache__`, etc.), symlinks, and `.zip` archives.
 - Optional filters: `--exact-only` (match only exact `.env` filenames) and `--skip-tracked` (exclude files tracked by Git).

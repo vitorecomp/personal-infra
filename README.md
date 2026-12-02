@@ -6,17 +6,15 @@ Central repository for automatically provisioning, configuring, and maintaining 
 
 ```text
 personal-infra/
-├── .agents/skills/           # Agent skills (e.g., taiga REST API skill & CLI)
-├── .github/workflows/        # CI validation, deploys (images built on runners; Taiga via WIF), repo stats
+├── .github/workflows/        # CI validation, deploys (images built on runners; VM stacks over SSH), repo stats
 ├── documentation/            # Architecture, provisioning, pipeline, backup and workspace docs
 ├── cloud/                    # Cloud infrastructure and workload deployments
-│   ├── infra/                # Terraform, applied by hand: gcp-taiga (VM + Taiga Cloud Run), oci-blog (spare OCI VM)
-│   ├── edge/                 # Shared Caddy on the VM: TLS for blog. and taiga. (Taiga proxied to Cloud Run)
+│   ├── infra/                # Terraform, applied by hand: gcp-taiga (VM + backup bucket), oci-blog (spare OCI VM)
+│   ├── edge/                 # Shared Caddy on the VM: TLS for blog.
 │   ├── gpu-watch/            # ntfy notifications on the VM when the GPU dev machine goes down / comes up / is ready
 │   ├── nobuffer-site/        # Containerized maintenance page (the site itself is on Vercel)
 │   ├── personal-blog/        # Ghost + local MySQL compose stack for the VM
-│   ├── taiga/                # Taiga image + Cloud Run deploy script (built/deployed from GitHub Actions)
-│   └── scripts/              # bootstrap / deploy / backup / OCI retry scripts, Ghost & Taiga seeders
+│   └── scripts/              # bootstrap / deploy / backup / OCI retry scripts, Ghost seeder
 ├── development/              # Cloud & on-prem GPU development machine infrastructure, runner & Podman stack
 │   ├── gpu-dev-machine/      # Podman + podman-compose stack (vLLM DeepSeek-V4.1-Flash, LiteLLM, DeepSeek Harness, image models + profile switcher, tunnels, log-shipper)
 │   ├── infra/                # Provider-specific GPU machine configs (gcp, azure, on-prem)
@@ -29,7 +27,7 @@ personal-infra/
 | Directory | Responsibility | Status |
 | :--- | :--- | :--- |
 | **[`documentation/`](./documentation)** | Guides: [Cloud Architecture](./documentation/cloud-architecture.md), [VM Provisioning](./documentation/vm-provisioning.md), [Pipeline Setup](./documentation/pipeline-setup.md), [Backup & Restore](./documentation/backup-restore.md), [Workspace Management](./documentation/workspace-setup.md). | Active |
-| **`cloud/`** | Provisioning and maintaining cloud resources, networking, and hosted workloads (`nobuffer-site`, `personal-portifolio`, `personal-blog`, `taiga`). | Active |
+| **`cloud/`** | Provisioning and maintaining cloud resources, networking, and hosted workloads (`nobuffer-site`, `personal-portifolio`, `personal-blog`, `gpu-watch`). | Active |
 | **[`development/`](./development)** | Provisioning GPU development machines (`scripts/deploy.sh`) and configuring self-hosted GitHub runners (`scripts/setup.sh`) across `gcp`, `azure`, and `on-prem`. | Active (GCP Terraform; Azure/on-prem planned) |
 | **`home-server/`** | Self-hosted services, container stacks, backups, and home lab automation. | _Planned (to be defined)_ |
 | **`linux/`** | Workstation/system setup, packages, dotfiles, and OS-level maintenance scripts. | _Planned (to be defined)_ |
@@ -46,26 +44,24 @@ personal-infra/
 | `$ROOT_DOMAIN`, `www` | Vercel (Git integration on `vitorecomp/nobuffer-site`) | app repo (`vercel.json`) |
 | `me.`, `cases.` | Vercel (Git integration on `vitorecomp/personal-portifolio`) | app repo (`vercel.json`) |
 | `blog.` (`$BLOG_DOMAIN`) | GCE e2-micro VM `personal-host` (free tier): edge Caddy → Ghost 5.130 → local MySQL 8.0 | [`cloud/edge`](./cloud/edge), [`cloud/personal-blog`](./cloud/personal-blog) |
-| `taiga.` (`$TAIGA_DOMAIN`) | Cloud Run `taiga` (free tier) via the edge Caddy; database on Neon (Postgres 15); uploads in GCS | [`cloud/taiga`](./cloud/taiga) |
 
-DNS is on Cloudflare (DNS-only records, managed by hand). All personal domains, emails, Cloud Run URLs, and GCP project/bucket names live in the gitignored root [`.env`](./.env.example) and are synced to GitHub Secrets via [`sync_github_secrets.py`](./cloud/scripts/sync_github_secrets.py). Details: [cloud-architecture.md](./documentation/cloud-architecture.md).
+DNS is on Cloudflare (DNS-only records, managed by hand). All personal domains, emails, and GCP project/bucket names live in the gitignored root [`.env`](./.env.example) and are synced to GitHub Secrets via [`sync_github_secrets.py`](./cloud/scripts/sync_github_secrets.py). Details: [cloud-architecture.md](./documentation/cloud-architecture.md). Project management is on Plane Cloud; Taiga (Cloud Run + Neon) was removed on 2026-12-02, its code is at git tag `taiga-final`.
 
-- **Terraform (applied by hand, never in CI)**: [`cloud/infra/envs/gcp-taiga`](./cloud/infra/envs/gcp-taiga) (VM, Taiga Cloud Run + Artifact Registry + Secret Manager + media bucket, backup bucket) and [`cloud/infra/envs/oci-blog`](./cloud/infra/envs/oci-blog) (spare OCI A1 VM, still being acquired by a retry loop). Runbook: [vm-provisioning.md](./documentation/vm-provisioning.md).
-- **Stacks**: `cloud/<stack>/` with `stack.json` + `.env.example` (+ `compose.yml` when it runs on the VM). Nothing is built on the VM: the blog image is built in CI and pulled from GHCR, Taiga is built and deployed to Cloud Run from CI. Secrets live only in `/opt/stacks/<stack>/.env` on the VM, Secret Manager (Taiga runtime) and GitHub Secrets.
+- **Terraform (applied by hand, never in CI)**: [`cloud/infra/envs/gcp-taiga`](./cloud/infra/envs/gcp-taiga) (the `personal-host` VM and the backup bucket; the `taiga` naming stays on purpose, renaming would replace the VM) and [`cloud/infra/envs/oci-blog`](./cloud/infra/envs/oci-blog) (spare OCI A1 VM, still being acquired by a retry loop). Runbook: [vm-provisioning.md](./documentation/vm-provisioning.md).
+- **Stacks**: `cloud/<stack>/` with `stack.json` + `.env.example` (+ `compose.yml` when it runs on the VM). Nothing is built on the VM: the blog image is built in CI and pulled from GHCR, the other stacks use pinned upstream images. Secrets live only in `/opt/stacks/<stack>/.env` on the VM and GitHub Secrets.
 - **GPU watch** ([`cloud/gpu-watch`](./cloud/gpu-watch)): a stdlib Python container on `personal-host` that probes the GPU dev machine's reverse tunnels on the VM's loopback every 30 s and posts **DOWN** (after ~2 min unreachable), **UP** and **READY** (DeepSeek serving) notifications to the ntfy topic `NTFY_CHANNEL`; deployed by `deploy-gpu-watch.yml`.
 - **Scripts** (stdlib Python / bash, all with `--dry-run`):
   [`sync_github_secrets.py`](./cloud/scripts/sync_github_secrets.py) (syncs root `.env` to GitHub Secrets),
   [`bootstrap_vm.py`](./cloud/scripts/bootstrap_vm.py) (host setup, `--check` for drift, `--tunnel-pubkey-file` for the GPU machine's reverse-tunnel user, `gpulog` log sink and `gpubackup` store for its daily LiteLLM database dumps),
   [`deploy_stack.py`](./cloud/scripts/deploy_stack.py) (rsync + `.env` preflight + `compose pull`/`up --wait` + HTTPS check; used by CI and locally),
-  [`backup_stack.py`](./cloud/scripts/backup_stack.py) (DB dumps incl. remote Neon, volumes, GCS buckets → restic in `gs://$BACKUP_BUCKET`),
+  [`backup_stack.py`](./cloud/scripts/backup_stack.py) (DB dumps, volumes, optional GCS bucket mirrors → restic in `gs://$BACKUP_BUCKET`),
   [`tf_apply_retry.sh`](./cloud/scripts/tf_apply_retry.sh) (OCI capacity retry loop),
   [`configure_ai_spend_cap.py`](./cloud/scripts/configure_ai_spend_cap.py).
 
 ```bash
 python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<ip> --provider gce --deploy-pubkey-file ~/.ssh/blog_deploy.pub --check
 python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@<ip> --identity-file ~/.ssh/blog_deploy --dry-run
-python3 cloud/scripts/deploy_stack.py --stack taiga --host deploy@<ip> --identity-file ~/.ssh/taiga_deploy      # VM side only (backup .env); Cloud Run deploys: cloud/taiga/deploy-cloudrun.sh in deploy-taiga.yml
-ssh deploy@<ip> 'python3 /opt/stacks/.ops/backup_stack.py --stack taiga --restore-test'
+ssh deploy@<ip> 'python3 /opt/stacks/.ops/backup_stack.py --stack personal-blog --restore-test'
 python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@<ip> --identity-file ~/.ssh/blog_deploy --init-env --sync-env NTFY_CHANNEL --dry-run
 ssh deploy@<ip> 'docker logs --tail 20 gpu-watch-watch-1'   # state transitions + notifications sent
 python3 cloud/scripts/configure_ai_spend_cap.py <project_id> --amount 1200 --services all --dry-run
@@ -136,7 +132,7 @@ Manages the local `~/workspace` directory hierarchy based on a tracked inventory
   python3 workspace/scripts/scan_repo_secrets.py --install-hook --dry-run
   python3 workspace/scripts/scan_repo_secrets.py --install-hook
   ```
-- **Backup & Restore Workspace `.env` Files ([`workspace_envs.sh`](./workspace/scripts/workspace_envs.sh))**: Unified wrapper entrypoint (`--backup` default, `--restore` to restore) that runs the underlying Python scripts ([`backup_workspace_envs.py`](./workspace/scripts/backup_workspace_envs.py) & [`restore_workspace_envs.py`](./workspace/scripts/restore_workspace_envs.py)) inside an isolated, gitignored `workspace/.venv` virtual environment (`--venv-dir`, `--rebuild-venv`; read-only on `--dry-run` / `--help`). Discovers `.env` and non-template `.env.*` files across `~/workspace` (including hidden config paths like `.agents/skills/taiga/.env`, while skipping templates and `node_modules`/`.venv`/`.git`), idempotently backs them up to a gitignored mode-`0600` zip (`workspace/backups/workspace-envs.zip`) and/or Bitwarden Secure Notes (`workspace-envs` folder via `bw` + `BW_SESSION`), and safely restores them to `0600` files with `ZipSlip` protection, `--overwrite`, and `--existing-dirs-only`.
+- **Backup & Restore Workspace `.env` Files ([`workspace_envs.sh`](./workspace/scripts/workspace_envs.sh))**: Unified wrapper entrypoint (`--backup` default, `--restore` to restore) that runs the underlying Python scripts ([`backup_workspace_envs.py`](./workspace/scripts/backup_workspace_envs.py) & [`restore_workspace_envs.py`](./workspace/scripts/restore_workspace_envs.py)) inside an isolated, gitignored `workspace/.venv` virtual environment (`--venv-dir`, `--rebuild-venv`; read-only on `--dry-run` / `--help`). Discovers `.env` and non-template `.env.*` files across `~/workspace` (including hidden config paths like `development/.env`, while skipping templates and `node_modules`/`.venv`/`.git`), idempotently backs them up to a gitignored mode-`0600` zip (`workspace/backups/workspace-envs.zip`) and/or Bitwarden Secure Notes (`workspace-envs` folder via `bw` + `BW_SESSION`), and safely restores them to `0600` files with `ZipSlip` protection, `--overwrite`, and `--existing-dirs-only`.
   ```bash
   # Preview backup & restore actions (read-only; does not create workspace/.venv)
   ./workspace/scripts/workspace_envs.sh --zip --dry-run
@@ -148,23 +144,6 @@ Manages the local `~/workspace` directory hierarchy based on a tracked inventory
   ./workspace/scripts/workspace_envs.sh --zip --bitwarden
   ./workspace/scripts/workspace_envs.sh --restore --zip --existing-dirs-only
   ```
-- **Migrate Taiga to Plane ([`migrate_taiga_to_plane.py`](./workspace/scripts/migrate_taiga_to_plane.py))**: Idempotently copies every Taiga project into the Plane workspace `PLANE_WORKSPACE_SLUG` (Plane Cloud by default; `PLANE_TOKEN` in the root `.env`): projects, sprints → cycles (with their dates), user stories → work items (state, story points → estimate, tags → labels, assignee), tasks → sub-work items, plus a provenance line (`Taiga <project>#<ref>`, dates, points, sprint) on every item. Objects carry `external_source=taiga`, so re-runs only fill gaps. Done on 2026-12-02 (83 projects, 6 cycles, 107 work items).
-  ```bash
-  python3 workspace/scripts/migrate_taiga_to_plane.py --dry-run
-  python3 workspace/scripts/migrate_taiga_to_plane.py --project personal-infra
-  ```
-- **Enroll GitHub Repositories on Taiga ([`enroll_taiga_projects.py`](./workspace/scripts/enroll_taiga_projects.py))**: Idempotently enrolls GitHub repositories from `repo_stats.json` as Scrum projects on `$TAIGA_URL` and orders them with the most recently committed repository first.
-  ```bash
-  python3 workspace/scripts/enroll_taiga_projects.py --dry-run
-  python3 workspace/scripts/enroll_taiga_projects.py
-  ```
-- **Taiga REST API CLI & Agent Skill ([`taiga_cli.py`](./.agents/skills/taiga/scripts/taiga_cli.py) / [`SKILL.md`](./.agents/skills/taiga/SKILL.md))**: Manages projects, Scrum sprints, user stories, tasks, issues, epics, and wiki pages via the Taiga REST API (`/api/v1`). Both Taiga scripts read their settings from the gitignored root [`.env`](./.env.example) (or [`.agents/skills/taiga/.env`](./.agents/skills/taiga/.env.example), mode 0600; falls back to the `taiga-admin-password` secret via `gcloud`).
-  ```bash
-  cp -n .env.example .env && chmod 600 .env   # once, then fill in TAIGA_URL / GCP_PROJECT_ID
-  python3 workspace/scripts/taiga_cli.py projects list
-  python3 workspace/scripts/taiga_cli.py stories list personal-infra
-  python3 workspace/scripts/taiga_cli.py stories create personal-infra --subject "Add feature" --points 3 --dry-run
-  ```
 
 ---
 
@@ -174,16 +153,15 @@ Manages the local `~/workspace` directory hierarchy based on a tracked inventory
 | :--- | :--- | :--- | :--- |
 | **CI Validation** | [`ci.yml`](./.github/workflows/ci.yml) | Push, PR, manual | Secret scan (files + history), Python syntax and `--dry-run` checks, `terraform fmt -check` / `validate` for every root (no plan/apply), stack validation (`docker compose config`, `caddy validate`, shell syntax). |
 | **Deploy the Personal Blog (GCP VM)** | [`deploy-blog.yml`](./.github/workflows/deploy-blog.yml) | Push on `cloud/personal-blog/**`, `cloud/edge/**`, `deploy_stack.py`, `backup_stack.py`, `seed_ghost_admin.py` or the workflow; `repository_dispatch` (`deploy-personal-blog`); manual | Runner builds the Ghost image from `vitorecomp/personal-blog` and pushes it to GHCR; SSH to the VM: edge + blog pull/restart via `deploy_stack.py`. Environment `blog-prod`. |
-| **Deploy Taiga (Cloud Run)** | [`deploy-taiga.yml`](./.github/workflows/deploy-taiga.yml) | Push on `cloud/taiga/**`, `cloud/edge/**`, `deploy_stack.py`, `backup_stack.py`, `seed_taiga_admin.py` or the workflow; `repository_dispatch` (`deploy-taiga`); manual | Runner (keyless, Workload Identity Federation): `deploy-cloudrun.sh` (build, migrations against Neon, Secret Manager sync, Cloud Run revision); then SSH to the VM for the edge stack and Taiga's backup `.env`. Environment `taiga-prod`. |
 | **Deploy the GPU watch (GCP VM)** | [`deploy-gpu-watch.yml`](./.github/workflows/deploy-gpu-watch.yml) | Push on `cloud/gpu-watch/**`, `deploy_stack.py` or the workflow; manual | SSH to the VM: `deploy_stack.py --stack gpu-watch` (pinned `python:alpine`, nothing built; writes `NTFY_CHANNEL` into the VM `.env` when the secret is set). Environment `blog-prod` (VM deploy credentials). |
 | **Deploy GPU Dev Machine Stack** | [`deploy-gpu-machine.yml`](./.github/workflows/deploy-gpu-machine.yml) | Push on `development/gpu-dev-machine/**`, `deploy_gpu_stack.sh`, or the workflow; manual | Self-hosted runner selected by repo variable `GPU_RUNNER` (`gcp-gpu`, `azure-gpu`, `on-prem-gpu`): syncs and deploys the Podman + `podman-compose` stack (`vllm-server`, `litellm`, `deepseek-harness`, reverse tunnels) via [`deploy_gpu_stack.sh`](./development/scripts/deploy_gpu_stack.sh). Environment `gpu`. |
 | **Update Workspace Repo Stats** | [`update-repo-stats.yml`](./.github/workflows/update-repo-stats.yml) | Weekly (Mon 06:00 UTC), manual | Refreshes [`repo_stats.json`](./workspace/documentation/repo_stats.json). |
 
 ### GitHub Secrets & Variables
 
-- **Environments `blog-prod` / `taiga-prod` / `gpu`** (deployments from `main` only): `blog-prod` and `taiga-prod` hold secrets `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`, `BLOG_ADMIN_EMAIL` / `TAIGA_ADMIN_EMAIL`, and variable `DEPLOY_USER`; `blog-prod` also holds the GPU watch's ntfy topic `NTFY_CHANNEL`. `taiga-prod` also holds secrets `TAIGA_DB_HOST` / `TAIGA_DB_USER` / `TAIGA_DB_PASSWORD` (Neon), `TAIGA_ADMIN_PASSWORD`, and variables `TAIGA_DB_NAME`, optional `TAIGA_ADMIN_USER` (default `admin`). `gpu` (gated by required reviewer `vitorecomp`) holds secrets `LITELLM_MASTER_KEY`, optional `HF_TOKEN`, `TUNNEL_SSH_PRIVATE_KEY`, optional `GPU_SSH_PRIVATE_KEY` and variables `GPU_TARGET_MODE` (`local` on GCP MIG runner), `ENABLE_REVERSE_TUNNELS`, `TUNNEL_SSH_HOST`, `TUNNEL_SSH_USER`, `TUNNEL_SSH_PORT`, `TUNNEL_KNOWN_HOSTS`, `TUNNEL_BIND_ADDRESS`, `REMOTE_LITELLM_PORT`, `REMOTE_HARNESS_PORT` (model & offload parameters live directly in [`development/gpu-dev-machine/compose.yml`](./development/gpu-dev-machine/compose.yml)).
-- **Repository**: secrets `TAIGA_DOMAIN`, `BLOG_DOMAIN`, `ACME_EMAIL`, `TAIGA_UPSTREAM`, `GCP_PROJECT_ID`, `TAIGA_RUN_SA`, `TAIGA_MEDIA_BUCKET`, `BACKUP_BUCKET`, `GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `BLOG_TITLE`, `BLOG_THEME_NAME`, `ADMIN_NAME` (all synced from gitignored root `.env` by [`sync_github_secrets.py`](./cloud/scripts/sync_github_secrets.py) so GitHub Actions masks them in public logs), plus `BLOG_ADMIN_PASSWORD` and `METRICS_TOKEN`; variable `GPU_RUNNER` (`gcp-gpu`, `azure-gpu`, `on-prem-gpu`; optional `GPU_RUNNER_LABELS`).
-- No cloud keys live in GitHub: Terraform runs from a workstation; the Taiga deploy impersonates `github-deployer` through Workload Identity Federation (this repo, `main`, `taiga-prod` only); the blog image goes to GHCR with the job's `GITHUB_TOKEN`.
+- **Environments `blog-prod` / `gpu`** (deployments from `main` only): `blog-prod` holds secrets `DEPLOY_HOST`, `DEPLOY_SSH_KEY` (`~/.ssh/blog_deploy`), `DEPLOY_KNOWN_HOSTS`, `BLOG_ADMIN_EMAIL`, the GPU watch's ntfy topic `NTFY_CHANNEL`, and variable `DEPLOY_USER` (used by `deploy-blog.yml` and `deploy-gpu-watch.yml`). `gpu` (gated by required reviewer `vitorecomp`) holds secrets `LITELLM_MASTER_KEY`, optional `HF_TOKEN`, `TUNNEL_SSH_PRIVATE_KEY`, optional `GPU_SSH_PRIVATE_KEY` and variables `GPU_TARGET_MODE` (`local` on GCP MIG runner), `ENABLE_REVERSE_TUNNELS`, `TUNNEL_SSH_HOST`, `TUNNEL_SSH_USER`, `TUNNEL_SSH_PORT`, `TUNNEL_KNOWN_HOSTS`, `TUNNEL_BIND_ADDRESS`, `REMOTE_LITELLM_PORT`, `REMOTE_HARNESS_PORT` (model & offload parameters live directly in [`development/gpu-dev-machine/compose.yml`](./development/gpu-dev-machine/compose.yml)).
+- **Repository**: secrets `BLOG_DOMAIN`, `ACME_EMAIL`, `GCP_PROJECT_ID`, `BACKUP_BUCKET`, `BLOG_TITLE`, `BLOG_THEME_NAME`, `ADMIN_NAME` (all synced from gitignored root `.env` by [`sync_github_secrets.py`](./cloud/scripts/sync_github_secrets.py) so GitHub Actions masks them in public logs), plus `BLOG_ADMIN_PASSWORD` and `METRICS_TOKEN`; variable `GPU_RUNNER` (`gcp-gpu`, `azure-gpu`, `on-prem-gpu`; optional `GPU_RUNNER_LABELS`).
+- No cloud keys live in GitHub and no workflow reaches GCP: Terraform runs from a workstation; the blog image goes to GHCR with the job's `GITHUB_TOKEN`.
 
 ---
 

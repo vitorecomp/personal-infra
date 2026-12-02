@@ -119,11 +119,9 @@ jobs:
       env:
         DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
-        TAIGA_DOMAIN: ${{ secrets.TAIGA_DOMAIN }}
         BLOG_DOMAIN: ${{ secrets.BLOG_DOMAIN }}
         STACK_DOMAIN: ${{ secrets.BLOG_DOMAIN }}
         ACME_EMAIL: ${{ secrets.ACME_EMAIL }}
-        TAIGA_UPSTREAM: ${{ secrets.TAIGA_UPSTREAM }}
         GHOST_IMAGE: ${{ needs.build.outputs.image }}
         REGISTRY_USER: ${{ github.actor }}
         REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -133,7 +131,7 @@ jobs:
         BLOG_THEME_NAME: ${{ secrets.BLOG_THEME_NAME }}
         BLOG_ADMIN_PASSWORD: ${{ secrets.BLOG_ADMIN_PASSWORD }}
       run: |
-        python3 cloud/scripts/deploy_stack.py --stack edge --sync-env TAIGA_DOMAIN,BLOG_DOMAIN,ACME_EMAIL,TAIGA_UPSTREAM
+        python3 cloud/scripts/deploy_stack.py --stack edge --sync-env BLOG_DOMAIN,ACME_EMAIL
         python3 cloud/scripts/deploy_stack.py --stack personal-blog --sync-env GHOST_IMAGE,STACK_DOMAIN
 
     - name: Stop ssh-agent

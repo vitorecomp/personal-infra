@@ -1,7 +1,7 @@
 # Personal Blog (`cloud/personal-blog`)
 
 Docker Compose stack for the **Ghost 5** blog (`https://$BLOG_DOMAIN`) on the GCE e2-micro VM
-(`cloud/infra/envs/gcp-taiga`; Taiga runs on Cloud Run). TLS and routing come from the shared edge proxy
+(`cloud/infra/envs/gcp-taiga`). TLS and routing come from the shared edge proxy
 ([`cloud/edge`](../edge)); Ghost joins the `edge` network as `blog-ghost` and publishes no ports.
 
 The Ghost image (Ghost + custom theme + entrypoint) is built from

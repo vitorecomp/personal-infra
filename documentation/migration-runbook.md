@@ -6,6 +6,9 @@
 > deleted; its final exports/archives live in `gs://$BACKUP_BUCKET/migration/`. Current docs:
 > [cloud-architecture.md](./cloud-architecture.md), [vm-provisioning.md](./vm-provisioning.md),
 > [pipeline-setup.md](./pipeline-setup.md).
+>
+> **Update 2026-12-02:** Taiga was removed (Cloud Run, Neon, its edge site, tooling, and its exports/restic repository in
+> `gs://$BACKUP_BUCKET`); its data now lives in Plane Cloud and its code at git tag `taiga-final`. The Taiga steps below are history.
 
 Moved workloads off the legacy `<legacy-gcp-project>` GCP stack (Global LB + CDN, GCS static sites, Cloud Run,
 Cloud SQL, Cloud Build) to:

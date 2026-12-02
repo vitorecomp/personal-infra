@@ -14,8 +14,8 @@ Steps (all idempotent, re-running converges):
 4. Preflights the remote .env: exists, mode 0600, every key from .env.example present and filled.
    Only key names are ever printed, never values.
 5. Under flock: `compose pull` (with a throwaway registry login when $REGISTRY_TOKEN is set),
-   `compose up -d --wait`, recreate drifted services, prune. Stacks without compose.yml (Taiga runs
-   on Cloud Run) only keep their .env + backup metadata on the VM.
+   `compose up -d --wait`, recreate drifted services, prune. Stacks without compose.yml (apps hosted
+   elsewhere) only keep their .env + backup metadata on the VM.
 6. HTTPS health check against the VM IP with the real SNI/Host (never through public DNS).
 7. Runs the stack's post-deploy seed script and records a .deployed marker.
 

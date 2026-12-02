@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Syncs private/personal infrastructure settings from the root `.env` to GitHub Secrets.
 
-Because this repository is public, domains, emails, Cloud Run upstream URLs, GCP project/bucket
-identifiers, WIF provider identifiers, and VM `known_hosts` entries are stored as **GitHub Secrets**
+Because this repository is public, domains, emails, GCP project/bucket identifiers, the ntfy topic and
+VM `known_hosts` entries are stored as **GitHub Secrets**
 (rather than plaintext Variables) so GitHub Actions automatically masks (`***`) them in public logs.
 
 Behavior (idempotent):
 1. Reads key-value pairs from the gitignored root `.env` (falls back to `.env.example` in `--dry-run`
    when `.env` is absent, e.g. in CI). Never prints secret values — only secret/variable names.
-2. Ensures `taiga-prod` and `blog-prod` GitHub Environments exist without altering branch/reviewer policies.
-3. Uploads Repository Secrets and per-environment Secrets (`taiga-prod`, `blog-prod`, incl. the GPU watch's
-   `NTFY_CHANNEL`) via `gh secret set` over stdin (values never appear in process argv).
+2. Ensures the `blog-prod` GitHub Environment exists without altering its branch/reviewer policies.
+3. Uploads Repository Secrets and `blog-prod` environment Secrets (incl. the GPU watch's `NTFY_CHANNEL`) via `gh secret set` over stdin (values never appear in process argv).
 4. Deletes legacy unmasked personal GitHub Variables (`GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `BLOG_ADMIN_EMAIL`,
-   `TAIGA_ADMIN_EMAIL`, `DEPLOY_KNOWN_HOSTS`) unless `--keep-legacy-vars` is passed.
+   `DEPLOY_KNOWN_HOSTS`) unless `--keep-legacy-vars` is passed.
 """
 
 from __future__ import annotations
@@ -33,8 +32,6 @@ EXAMPLE_ENV_FILE = REPO_ROOT / ".env.example"
 
 REPO_SECRET_KEYS: tuple[str, ...] = (
     "ROOT_DOMAIN",
-    "TAIGA_DOMAIN",
-    "TAIGA_URL",
     "BLOG_DOMAIN",
     "BLOG_URL",
     "ACME_EMAIL",
@@ -46,11 +43,6 @@ REPO_SECRET_KEYS: tuple[str, ...] = (
     "GCP_REGION",
     "TF_STATE_BUCKET",
     "BACKUP_BUCKET",
-    "TAIGA_MEDIA_BUCKET",
-    "TAIGA_RUN_SA",
-    "TAIGA_UPSTREAM",
-    "GCP_WIF_PROVIDER",
-    "GCP_DEPLOY_SA",
 )
 
 LEGACY_REPO_VARS: tuple[str, ...] = (
@@ -60,7 +52,6 @@ LEGACY_REPO_VARS: tuple[str, ...] = (
 )
 
 LEGACY_ENV_VARS: dict[str, tuple[str, ...]] = {
-    "taiga-prod": ("TAIGA_ADMIN_EMAIL", "DEPLOY_KNOWN_HOSTS"),
     "blog-prod": ("BLOG_ADMIN_EMAIL", "DEPLOY_KNOWN_HOSTS"),
 }
 
@@ -212,9 +203,7 @@ def sync(env_file: Path, repo_override: str, keep_legacy_vars: bool, dry_run: bo
         if v and k in vals:
             vals[k] = v
 
-    # Derive TAIGA_URL / BLOG_URL from domains if omitted.
-    if not vals.get("TAIGA_URL") and vals.get("TAIGA_DOMAIN"):
-        vals["TAIGA_URL"] = f"https://{vals['TAIGA_DOMAIN']}"
+    # Derive BLOG_URL from the domain if omitted.
     if not vals.get("BLOG_URL") and vals.get("BLOG_DOMAIN"):
         vals["BLOG_URL"] = f"https://{vals['BLOG_DOMAIN']}"
 
@@ -231,15 +220,7 @@ def sync(env_file: Path, repo_override: str, keep_legacy_vars: bool, dry_run: bo
         if val:
             set_secret(repo, key, val, gh_env, dry_run, target_env=None)
 
-    ensure_environment(repo, "taiga-prod", gh_env, dry_run)
     ensure_environment(repo, "blog-prod", gh_env, dry_run)
-
-    taiga_email = (vals.get("TAIGA_ADMIN_EMAIL") or vals.get("ACME_EMAIL") or "").strip()
-    if taiga_email:
-        set_secret(repo, "TAIGA_ADMIN_EMAIL", taiga_email, gh_env, dry_run, target_env="taiga-prod")
-    taiga_kh = (vals.get("TAIGA_DEPLOY_KNOWN_HOSTS") or vals.get("DEPLOY_KNOWN_HOSTS") or "").strip()
-    if taiga_kh:
-        set_secret(repo, "DEPLOY_KNOWN_HOSTS", taiga_kh, gh_env, dry_run, target_env="taiga-prod")
 
     blog_email = (vals.get("BLOG_ADMIN_EMAIL") or vals.get("ACME_EMAIL") or "").strip()
     if blog_email:

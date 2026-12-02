@@ -8,7 +8,7 @@ Instructions and context for AI coding agents working in `personal-infra`.
 
 The repository is organized into five top-level domains:
 
-1. **`cloud/`** — `nobuffer-site` + `personal-portifolio` on Vercel (Git integration on their repos); `personal-blog` (Ghost + local MySQL) on the GCE free-tier e2-micro VM `personal-host` behind a shared Caddy (`cloud/edge`); `taiga` on Cloud Run free tier (built and deployed from GitHub Actions by `cloud/taiga/deploy-cloudrun.sh` as `github-deployer` via Workload Identity Federation, database on Neon Postgres 15, media in GCS). The VM never builds images: the Ghost image is built in CI and pulled from GHCR. Terraform in `cloud/infra/envs/{gcp-taiga,oci-blog}` is applied from a workstation, never in CI (`documentation/vm-provisioning.md`); `oci-blog` is a spare OCI A1 VM still being acquired by `tf_apply_retry.sh`, run every 10 min by the `oci-blog-retry.service` unit on the VM (`documentation/vm-provisioning.md`). DNS is on Cloudflare. `cloud/gpu-watch` (also on `personal-host`, deployed by `deploy-gpu-watch.yml` in `blog-prod`) posts ntfy notifications (`NTFY_CHANNEL`) when the GPU dev machine goes DOWN / comes UP / DeepSeek is READY, by probing its reverse tunnels on the VM's loopback. Project management moved from Taiga to Plane Cloud (workspace `PLANE_WORKSPACE_SLUG`, `PLANE_TOKEN` in the root `.env`) with `workspace/scripts/migrate_taiga_to_plane.py` on 2026-12-02; the Taiga deploy stays until the user asks to remove it.
+1. **`cloud/`** — `nobuffer-site` + `personal-portifolio` on Vercel (Git integration on their repos); `personal-blog` (Ghost + local MySQL) on the GCE free-tier e2-micro VM `personal-host` behind a shared Caddy (`cloud/edge`, blog site only). The VM never builds images: the Ghost image is built in CI and pulled from GHCR. No workflow reaches GCP (no Workload Identity Federation, no cloud keys in GitHub). Terraform in `cloud/infra/envs/{gcp-taiga,oci-blog}` is applied from a workstation, never in CI (`documentation/vm-provisioning.md`); `oci-blog` is a spare OCI A1 VM still being acquired by `tf_apply_retry.sh`, run every 10 min by the `oci-blog-retry.service` unit on the VM (`documentation/vm-provisioning.md`). DNS is on Cloudflare. `cloud/gpu-watch` (also on `personal-host`, deployed by `deploy-gpu-watch.yml` in `blog-prod`) posts ntfy notifications (`NTFY_CHANNEL`) when the GPU dev machine goes DOWN / comes UP / DeepSeek is READY, by probing its reverse tunnels on the VM's loopback. Project management is on Plane Cloud (workspace `PLANE_WORKSPACE_SLUG`, `PLANE_TOKEN` in the root `.env`; no Plane tooling in the repo). Taiga (Cloud Run + Neon, its skill, CLI, enrollment and migration scripts) was removed on 2026-12-02 after its data moved to Plane; its code is at git tag `taiga-final`. The Terraform root keeps the name `cloud/infra/envs/gcp-taiga`, the state prefix `vms/gcp-taiga` and the address `module.taiga_vm` on purpose: renaming any of them would replace the VM.
 2. **`development/`** — GPU development machine provisioning across `infra/{gcp,azure,on-prem}` via `development/scripts/deploy.sh` (starting with a zero-SSH GCP Stateless Multi-Zone Regional Managed Instance Group `dev-gpu-mig` with `ANY` target shape, `allow_changing_zone = "YES"` and opt-in autohealing via `--autohealing` on the `gpu-health` host probe, `--spot` / `--no-spot`, `--use-default-vpc`, `--zones`, `--cache-bucket`, same-region GCS cache bucket `<project>-<prefix>-cache-<region>`, Secret Manager runner bootstrap, and ephemeral 3 TB Hyperdisk in `development/infra/gcp`) and `development/scripts/setup.sh` (local `gh` variable/secret sync + runner & Regional MIG status/removal via `gh api` / `gcloud --region` on GCP; SSH runner setup for Azure/on-prem).
 3. **`home-server/`** — Home server workloads, self-hosted services, networking, and maintenance _(specification pending)_.
 4. **`linux/`** — Linux system bootstrap, package installation, dotfiles, and OS configuration _(specification pending)_.
@@ -28,22 +28,15 @@ personal-infra/
 ├── .env.example                            # Template for gitignored root `.env` (private domains, emails, project/bucket IDs, Plane token, ntfy topic)
 ├── documentation/
 │   ├── README.md                           # Documentation index
-│   ├── cloud-architecture.md               # Vercel, the GCE VM + edge Caddy, Taiga on Cloud Run + Neon, deploys & backups
+│   ├── cloud-architecture.md               # Vercel, the GCE VM + edge Caddy + GPU watch, deploys & backups
 │   ├── pipeline-setup.md                   # GitHub Actions, SSH deploys & secrets/variables guide
 │   ├── migration-runbook.md                # History: the 2026-11 move off the legacy GCP stack (completed)
 │   ├── vm-provisioning.md                  # Manual Terraform runbook for the VM roots
 │   ├── backup-restore.md                   # restic backups of the compose stacks (GCS bucket) & restores
 │   └── workspace-setup.md                  # Local ~/workspace inventory & sync documentation
-├── .agents/skills/
-│   └── taiga/
-│       ├── SKILL.md                        # Agent skill definition for Taiga REST API management
-│       ├── .env.example                    # Template for the gitignored .env (TAIGA_URL, admin user/password; mode 0600)
-│       └── scripts/
-│           └── taiga_cli.py                # Canonical CLI for Taiga projects, sprints, stories, tasks, issues & wiki
 ├── .github/workflows/
 │   ├── ci.yml                              # Secret scan, Python syntax/dry-run checks, Terraform fmt/validate (no apply), compose/Caddy validation
 │   ├── deploy-blog.yml                     # Runner builds Ghost -> GHCR; SSH: edge + blog pull/restart on the GCP VM
-│   ├── deploy-taiga.yml                    # Runner (WIF): Taiga build/migrate/Cloud Run; SSH: edge + Taiga backup .env
 │   ├── deploy-gpu-watch.yml                # SSH (env blog-prod): gpu-watch stack on the GCP VM (+ NTFY_CHANNEL into its .env)
 │   ├── deploy-gpu-machine.yml              # Self-hosted runner (vars.GPU_RUNNER, env gpu): deploys gpu-dev-machine via podman-compose
 │   └── update-repo-stats.yml               # Scheduled/manual sync of repo_stats.json
@@ -54,20 +47,13 @@ personal-infra/
 │   ├── infra/
 │   │   ├── modules/gce-vm/                 # GCE VM + dedicated VPC/firewall + static IP + runtime SA
 │   │   ├── modules/oci-vm/                 # OCI A1 VM + VCN/security list + reserved IP
-│   │   ├── envs/gcp-taiga/                 # VM + Taiga Cloud Run/AR/secrets/media bucket + backup bucket (var.project_id); applied by hand
+│   │   ├── envs/gcp-taiga/                 # personal-host VM + restic backup bucket/writer SA (var.project_id); applied by hand (name kept: renaming replaces the VM)
 │   │   └── envs/oci-blog/                  # Spare OCI A1 VM (capacity retry loop); applied by hand, not used yet
 │   ├── nobuffer-site/                      # The site itself deploys to Vercel from its own repo
 │   │   └── maintenance/                    # Containerized static maintenance page
 │   ├── personal-blog/
 │   │   ├── compose.yml                     # Ghost (CI-built image from GHCR, digest in GHOST_IMAGE) + local MySQL 8.0; joins the edge network
 │   │   └── .env.example, stack.json        # VM .env template & deploy/backup metadata
-│   ├── taiga/
-│   │   ├── Dockerfile                      # taiga-front + taiga-back (pinned 6.10.3 / 6.10.2) + nginx container
-│   │   ├── nginx.conf                      # Nginx gateway routing /, /api, /admin, /static, /media on :8080
-│   │   ├── docker-entrypoint.sh            # Idempotent DB migrations, template load & superuser seed
-│   │   ├── deploy-cloudrun.sh, cloudrun.env # CI runner: build -> Artifact Registry -> migrations -> Cloud Run (Neon DB; GCS media)
-│   │   ├── .env.example, stack.json        # VM .env template & deploy/backup metadata
-│   │   └── compose.local.yml               # Local dev compose stack (127.0.0.1:8080)
 │   └── scripts/
 │       ├── sync_github_secrets.py          # Syncs private domains, emails & GCP IDs from root `.env` to GitHub Secrets via `gh`
 │       ├── bootstrap_vm.py                 # Idempotent host setup over SSH (Docker, deploy user, swap, sshd, firewall, backup timers, optional GPU reverse-tunnel user + append-only `gpulog` sink in /var/log/gpu-dev with hourly logrotate + `gpubackup` put/get/list store in /var/backups/gpu-dev)
@@ -75,7 +61,6 @@ personal-infra/
 │       ├── backup_stack.py                 # Runs on the VM: DB dump + volumes -> restic in gs://$BACKUP_BUCKET
 │       ├── tf_apply_retry.sh               # Retries plan+apply on OCI 'Out of host capacity' (refuses destructive plans)
 │       ├── seed_ghost_admin.py             # Idempotently seeds/verifies the Ghost owner (--connect-ip/--insecure for VMs)
-│       ├── seed_taiga_admin.py             # Idempotently verifies Taiga API & admin login (--connect-ip/--insecure for VMs)
 │       └── configure_ai_spend_cap.py       # Idempotently configures GCP Cloud Billing Spend Cap budgets for AI services
 ├── development/                            # Cloud & on-prem GPU development machine provisioning & Podman stack
 │   ├── README.md, .env.example             # Full GPU workflow runbook & template for gitignored `development/.env`
@@ -108,10 +93,7 @@ personal-infra/
         ├── scan_repo_secrets.py            # Scans repos/history for leaked keys/secrets & installs pre-commit hook
         ├── workspace_envs.sh               # Isolated workspace/.venv wrapper entrypoint for backup/restore (--backup default, --restore)
         ├── backup_workspace_envs.py        # Backs up ~/workspace .env files to gitignored mode-0600 zip and/or Bitwarden
-        ├── restore_workspace_envs.py       # Safely restores ~/workspace .env files from zip or Bitwarden (mode 0600)
-        ├── enroll_taiga_projects.py        # Idempotently enrolls GitHub repos from repo_stats.json as Taiga projects
-        ├── migrate_taiga_to_plane.py       # Idempotent Taiga -> Plane migration (projects, sprints->cycles, stories, tasks->sub-items; external_source=taiga)
-        └── taiga_cli.py                    # Wrapper CLI delegating to .agents/skills/taiga/scripts/taiga_cli.py
+        └── restore_workspace_envs.py       # Safely restores ~/workspace .env files from zip or Bitwarden (mode 0600)
 ```
 
 ---
@@ -129,12 +111,12 @@ personal-infra/
 
 ### 3. Secrets & Credentials
 - **Never** hardcode or commit API tokens, SSH keys, passwords, `.env` files, `.tfvars` files, `.tfstate` files, or sensitive host/IP details.
-- Read credentials exclusively from environment variables (e.g., `GITHUB_TOKEN`, `METRICS_TOKEN`, `DEPLOY_HOST`, `TAIGA_ADMIN_PASSWORD`), gitignored `.env` files such as `.agents/skills/taiga/.env`, or external secret stores (Secret Manager), with graceful fallbacks when unauthenticated execution is possible.
+- Read credentials exclusively from environment variables (e.g., `GITHUB_TOKEN`, `METRICS_TOKEN`, `DEPLOY_HOST`, `PLANE_TOKEN`), gitignored `.env` files such as the root `.env` or `development/.env`, or external secret stores (Secret Manager), with graceful fallbacks when unauthenticated execution is possible.
 
 ### 4. Terraform & VM Stacks
-- **Never add a CI workflow that runs `terraform plan/apply`** or stores cloud keys in GitHub (CI reaches GCP only through Workload Identity Federation as `github-deployer`, limited to this repo on `main` in `taiga-prod`); VM roots are applied by hand (`documentation/vm-provisioning.md`), CI only runs `fmt`/`validate`. Keep `prevent_destroy`, `deletion_protection` and the image `ignore_changes` guards.
+- **Never add a CI workflow that runs `terraform plan/apply`** or stores cloud keys in GitHub (no workflow reaches GCP); VM roots are applied by hand (`documentation/vm-provisioning.md`), CI only runs `fmt`/`validate`. Keep `prevent_destroy`, `deletion_protection` and the image `ignore_changes` guards.
 - Compose stacks: only Caddy publishes ports; every volume has an explicit `name:`; never `docker compose down -v`; pin image tags.
-- VM app secrets live only in `/opt/stacks/<stack>/.env` (mode 0600). CI writes only the keys it passes with `deploy_stack.py --sync-env` (`GHOST_IMAGE`, Taiga's `TAIGA_DB_*`); the preflight prints key names, never values. Add new keys to `.env.example` (`__generate__` / `__required__` placeholders).
+- VM app secrets live only in `/opt/stacks/<stack>/.env` (mode 0600). CI writes only the keys it passes with `deploy_stack.py --sync-env` (`GHOST_IMAGE`, `STACK_DOMAIN`, the edge's `BLOG_DOMAIN`/`ACME_EMAIL`, `NTFY_CHANNEL`); the preflight prints key names, never values. Add new keys to `.env.example` (`__generate__` / `__required__` placeholders).
 - New or renamed scripts in `cloud/scripts/` need a matching `--dry-run` line in `.github/workflows/ci.yml`.
 - `cloud/gpu-watch` must keep working without credentials: it probes only the unauthenticated LiteLLM liveliness and switcher state endpoints on the VM loopback. Never give it the LiteLLM key, never publish a port for it, and never log the ntfy topic.
 - GPU deployment profiles: add or change a profile only in `development/gpu-dev-machine/profiles.json` (vLLM share + image model + vllm-omni flags). The switcher UI may only name a profile from it; `gpu-profile apply` and pipeline deploys share the stack lock (`/mnt/data/gpu-profile/.lock`). Image routes in LiteLLM stay `openai/` models: diffusion settings travel in `extra_body`.
@@ -159,11 +141,9 @@ python3 cloud/scripts/configure_ai_spend_cap.py <project_id> --amount 1200 --ser
 python3 cloud/scripts/sync_github_secrets.py --dry-run
 python3 cloud/scripts/configure_ai_spend_cap.py <project_id> --amount 1200 --services all --dry-run
 python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<ip> --provider oracle --deploy-pubkey-file ~/.ssh/blog_deploy.pub --backup-stack personal-blog --dry-run
-python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<ip> --provider gce --deploy-pubkey-file ~/.ssh/taiga_deploy.pub --swap-gb 3 --backup-stack taiga --check
+python3 cloud/scripts/bootstrap_vm.py --host ubuntu@<ip> --provider gce --deploy-pubkey-file ~/.ssh/blog_deploy.pub --swap-gb 3 --backup-stack personal-blog --check
 python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@<ip> --dry-run
-python3 cloud/scripts/deploy_stack.py --stack taiga --host deploy@<ip> --dry-run   # VM side only (.env for backups); Cloud Run deploys run in CI
-TAIGA_DB_HOST=x TAIGA_DB_USER=x TAIGA_DB_PASSWORD=x TAIGA_ADMIN_PASSWORD=x cloud/taiga/deploy-cloudrun.sh --dry-run
-python3 cloud/scripts/backup_stack.py --stack-dir cloud/taiga --dry-run
+python3 cloud/scripts/backup_stack.py --stack-dir cloud/personal-blog --dry-run
 python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@<ip> --identity-file ~/.ssh/blog_deploy --init-env --sync-env NTFY_CHANNEL --dry-run
 python3 cloud/gpu-watch/gpu_watch.py --once   # needs ssh -L 4000 + -L 3090 to personal-host (or run it inside the container)
 cloud/scripts/tf_apply_retry.sh --env oci-blog --dry-run
@@ -207,20 +187,8 @@ python3 workspace/scripts/scan_repo_secrets.py --install-hook
 ./workspace/scripts/workspace_envs.sh --restore --zip --list
 ./workspace/scripts/workspace_envs.sh --restore --bitwarden --existing-dirs-only
 
-# Re-check / re-run the Taiga -> Plane migration (idempotent; PLANE_TOKEN + PLANE_WORKSPACE_SLUG in root .env)
-python3 workspace/scripts/migrate_taiga_to_plane.py --dry-run
-
-# Preview or enroll GitHub repositories from repo_stats.json as projects on Taiga
-python3 workspace/scripts/enroll_taiga_projects.py --dry-run
-TAIGA_ADMIN_PASSWORD=<password> python3 workspace/scripts/enroll_taiga_projects.py personal
-
 # Point local OpenCode at the private LiteLLM gateway of the GPU dev machine (needs the ssh -L forward for --check)
 ./development/scripts/configure_opencode.sh --dry-run
 ./development/scripts/gpu_notebook.sh --dry-run   # needs ssh -L 4000 + -L 3090 to personal-host; --execute runs it headless (switches profiles)
 ./development/scripts/configure_opencode.sh --check
-
-# Manage Taiga projects, sprints, user stories, tasks, issues, epics, and wiki pages via CLI
-python3 workspace/scripts/taiga_cli.py projects list
-python3 workspace/scripts/taiga_cli.py stories list personal-infra
-python3 workspace/scripts/taiga_cli.py stories create personal-infra --subject "My Story" --points 3 --dry-run
 ```
