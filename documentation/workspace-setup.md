@@ -90,6 +90,21 @@ python3 workspace/scripts/scan_repo_secrets.py --install-hook
 python3 workspace/scripts/scan_repo_secrets.py personal
 ```
 
+### 3.4.1 Migrating Taiga to Plane (`migrate_taiga_to_plane.py`)
+
+Copies every Taiga project into the Plane workspace `PLANE_WORKSPACE_SLUG` (`PLANE_TOKEN`, optional `PLANE_API_URL` in the
+gitignored root `.env`): projects (identifier derived from the name, private → secret), sprints → cycles, user stories →
+work items (state, story points → a "Story points" estimate, tags → labels, assignee), tasks → sub-work items. Every
+object carries `external_source=taiga` + an `external_id`, so re-runs create nothing twice and only fill gaps. Plane rejects
+new items in an ended cycle, so cycles are filled first and dated last. Ran on 2026-12-02: 83 projects, 6 cycles,
+107 work items. Plane sets `completed_at` to the migration time; the original dates are in each item's last line.
+
+```bash
+python3 workspace/scripts/migrate_taiga_to_plane.py --dry-run          # reads both systems, prints every write
+python3 workspace/scripts/migrate_taiga_to_plane.py --project go-ls    # one project (repeatable)
+python3 workspace/scripts/migrate_taiga_to_plane.py                    # all projects
+```
+
 ### 3.5 Enrolling GitHub Repositories on Taiga (`enroll_taiga_projects.py`)
 
 Reads `repo_stats.json`, optionally fetches live GitHub descriptions/topics, and idempotently creates corresponding projects on the Taiga server (`$TAIGA_URL` from gitignored root `.env`) via the Taiga REST API (`/api/v1/projects`).
