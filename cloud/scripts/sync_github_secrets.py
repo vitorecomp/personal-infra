@@ -9,8 +9,8 @@ Behavior (idempotent):
 1. Reads key-value pairs from the gitignored root `.env` (falls back to `.env.example` in `--dry-run`
    when `.env` is absent, e.g. in CI). Never prints secret values — only secret/variable names.
 2. Ensures `taiga-prod` and `blog-prod` GitHub Environments exist without altering branch/reviewer policies.
-3. Uploads Repository Secrets and per-environment Secrets (`taiga-prod`, `blog-prod`) via `gh secret set`
-   over stdin (values never appear in process argv).
+3. Uploads Repository Secrets and per-environment Secrets (`taiga-prod`, `blog-prod`, incl. the GPU watch's
+   `NTFY_CHANNEL`) via `gh secret set` over stdin (values never appear in process argv).
 4. Deletes legacy unmasked personal GitHub Variables (`GCP_WIF_PROVIDER`, `GCP_DEPLOY_SA`, `BLOG_ADMIN_EMAIL`,
    `TAIGA_ADMIN_EMAIL`, `DEPLOY_KNOWN_HOSTS`) unless `--keep-legacy-vars` is passed.
 """
@@ -247,6 +247,10 @@ def sync(env_file: Path, repo_override: str, keep_legacy_vars: bool, dry_run: bo
     blog_kh = (vals.get("BLOG_DEPLOY_KNOWN_HOSTS") or vals.get("DEPLOY_KNOWN_HOSTS") or "").strip()
     if blog_kh:
         set_secret(repo, "DEPLOY_KNOWN_HOSTS", blog_kh, gh_env, dry_run, target_env="blog-prod")
+    # The ntfy topic of the GPU watch (cloud/gpu-watch); deploy-gpu-watch.yml runs in blog-prod.
+    ntfy_channel = vals.get("NTFY_CHANNEL", "").strip()
+    if ntfy_channel:
+        set_secret(repo, "NTFY_CHANNEL", ntfy_channel, gh_env, dry_run, target_env="blog-prod")
 
     if not keep_legacy_vars:
         prune_legacy_variables(repo, gh_env, dry_run)

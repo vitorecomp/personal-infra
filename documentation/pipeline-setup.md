@@ -18,10 +18,11 @@ from your gitignored root [`.env`](../.env.example) via [`cloud/scripts/sync_git
 | `vitorecomp/personal-blog` (Ghost theme/image) | Its `trigger-deploy.yml` sends `repository_dispatch: deploy-personal-blog` with `client_payload.sha` → [`deploy-blog.yml`](../.github/workflows/deploy-blog.yml) |
 | `cloud/personal-blog/**`, `cloud/edge/**`, `cloud/scripts/{deploy_stack,backup_stack,seed_ghost_admin}.py`, the workflow | push to `main` → `deploy-blog.yml` |
 | `cloud/taiga/**`, `cloud/edge/**`, `cloud/scripts/{deploy_stack,backup_stack,seed_taiga_admin}.py`, the workflow | push to `main` → [`deploy-taiga.yml`](../.github/workflows/deploy-taiga.yml) |
+| `cloud/gpu-watch/**`, `cloud/scripts/deploy_stack.py`, the workflow | push to `main` → [`deploy-gpu-watch.yml`](../.github/workflows/deploy-gpu-watch.yml) |
 | `development/gpu-dev-machine/**`, `development/scripts/deploy_gpu_stack.sh`, the workflow | push to `main` (or manual dispatch) → [`deploy-gpu-machine.yml`](../.github/workflows/deploy-gpu-machine.yml) (self-hosted runner selected by repo variable `GPU_RUNNER`, environment `gpu`) |
 | `cloud/infra/**`, `development/infra/**` | CI validates only; apply from workstation (`development/scripts/deploy.sh`) |
 
-Both deploy workflows share the `deploy-gcp-vm` concurrency group (one VM) and refresh the edge stack in their VM job.
+Every workflow that deploys to the VM shares the `deploy-gcp-vm` concurrency group (one VM); the blog and Taiga ones refresh the edge stack in their VM job.
 
 ## 2. Workflows
 
@@ -30,6 +31,7 @@ Both deploy workflows share the `deploy-gcp-vm` concurrency group (one VM) and r
 | [`ci.yml`](../.github/workflows/ci.yml) | Secret & personal-identifier scan (files + full history), Python syntax and `--dry-run` checks, `terraform fmt -check` / `validate` for `gcp-taiga`, `oci-blog`, and `development/infra/gcp`, stack validation (`docker compose config`, `caddy validate`, `bash -n`). |
 | [`deploy-blog.yml`](../.github/workflows/deploy-blog.yml) | **build** (runner): checks out `vitorecomp/personal-blog` at the dispatched SHA (default `main`), validates the theme, builds and pushes `ghcr.io/vitorecomp/personal-blog:<sha>`. **deploy** (SSH): `deploy_stack.py --stack edge --sync-env TAIGA_DOMAIN,BLOG_DOMAIN,ACME_EMAIL,TAIGA_UPSTREAM`, then `--stack personal-blog --sync-env GHOST_IMAGE,STACK_DOMAIN` (digest-pinned image + domain into the VM `.env`, `compose pull` with a throwaway login using the job's `GITHUB_TOKEN`, `up --wait`, HTTPS check, Ghost owner check). |
 | [`deploy-taiga.yml`](../.github/workflows/deploy-taiga.yml) | **cloud-run** (runner, WIF): [`cloud/taiga/deploy-cloudrun.sh`](../cloud/taiga/deploy-cloudrun.sh) builds the image (skipped if this build context is already in Artifact Registry), runs migrations against Neon, syncs the DB/admin passwords into Secret Manager and rolls out a Cloud Run revision. **vm** (SSH): edge stack (`--sync-env TAIGA_DOMAIN,BLOG_DOMAIN,ACME_EMAIL,TAIGA_UPSTREAM`), then `deploy_stack.py --stack taiga --sync-env TAIGA_DB_*,TAIGA_MEDIA_BUCKET`, HTTPS + admin login checks through the VM. |
+| [`deploy-gpu-watch.yml`](../.github/workflows/deploy-gpu-watch.yml) | **deploy** (SSH, environment `blog-prod`): `deploy_stack.py --stack gpu-watch --init-env` plus `--sync-env NTFY_CHANNEL` when that secret is set (otherwise the topic already in the VM `.env` is kept); pulls the pinned `python:alpine` image and waits for the container healthcheck. |
 | [`deploy-gpu-machine.yml`](../.github/workflows/deploy-gpu-machine.yml) | Runs on the self-hosted runner selected by `vars.GPU_RUNNER` (default `gcp-gpu`) in environment `gpu`: [`deploy_gpu_stack.sh`](../development/scripts/deploy_gpu_stack.sh) waits for Spot GPU VM SSH (`gpu-wait-ssh`), bootstraps Podman + NVIDIA CDI + `/mnt/data` storage if missing, syncs `development/gpu-dev-machine/`, writes `.env` (`0600`) + tunnel SSH key, and runs `podman-compose up -d --build`. |
 | [`update-repo-stats.yml`](../.github/workflows/update-repo-stats.yml) | Weekly refresh of `workspace/documentation/repo_stats.json`. |
 
@@ -55,6 +57,7 @@ python3 cloud/scripts/sync_github_secrets.py
 | `blog-prod`, `taiga-prod` (branch `main` only) | `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS` | secret | VM address, per-stack deploy key (`~/.ssh/blog_deploy`, `~/.ssh/taiga_deploy`), and pinned VM host key |
 | `blog-prod`, `taiga-prod` | `DEPLOY_USER` | variable | `deploy` |
 | `blog-prod` | `BLOG_ADMIN_EMAIL` | secret | Ghost owner email check |
+| `blog-prod` | `NTFY_CHANNEL` | secret | ntfy topic of the GPU watch (`deploy-gpu-watch.yml` writes it into `/opt/stacks/gpu-watch/.env`; synced by `sync_github_secrets.py`) |
 | `taiga-prod` | `TAIGA_DB_HOST`, `TAIGA_DB_USER`, `TAIGA_DB_PASSWORD`, `TAIGA_ADMIN_PASSWORD`, `TAIGA_ADMIN_EMAIL` | secret | Neon credentials (migrations, Secret Manager, the VM's backup `.env`); admin email & password (Secret Manager + login check) |
 | `taiga-prod` | `TAIGA_DB_NAME`, optional `TAIGA_ADMIN_USER` (default `admin`) | variable | Neon database name; admin username |
 

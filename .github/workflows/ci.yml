@@ -41,7 +41,7 @@ jobs:
 
     - name: Syntax check Python scripts
       run: |
-        python3 -m py_compile workspace/scripts/*.py cloud/scripts/*.py .agents/skills/taiga/scripts/*.py
+        python3 -m py_compile workspace/scripts/*.py cloud/scripts/*.py .agents/skills/taiga/scripts/*.py cloud/gpu-watch/*.py
 
     - name: Verify workspace sync dry-run
       run: |
@@ -76,6 +76,8 @@ jobs:
         BLOG_DOMAIN=blog.example.com STACK_DOMAIN=blog.example.com GHOST_IMAGE=ghcr.io/example/personal-blog@sha256:0000 REGISTRY_USER=ci REGISTRY_TOKEN=ci python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@example.invalid --sync-env GHOST_IMAGE,STACK_DOMAIN --dry-run
         TAIGA_DOMAIN=taiga.example.com python3 cloud/scripts/deploy_stack.py --stack taiga --host deploy@example.invalid --dry-run
         python3 cloud/scripts/deploy_stack.py --stack edge --host deploy@example.invalid --dry-run
+        NTFY_CHANNEL=ci-topic python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@example.invalid --init-env --sync-env NTFY_CHANNEL --dry-run
+        python3 cloud/gpu-watch/gpu_watch.py --dry-run --test-notify && python3 cloud/gpu-watch/gpu_watch.py --once && ! GPU_WATCH_STATE_FILE="$RUNNER_TEMP/none/state.json" python3 cloud/gpu-watch/gpu_watch.py --healthcheck
         TAIGA_DOMAIN=taiga.example.com TAIGA_DB_HOST=db.example TAIGA_DB_NAME=taiga TAIGA_DB_USER=ci TAIGA_DB_PASSWORD=ci TAIGA_MEDIA_BUCKET=example-taiga-media python3 cloud/scripts/deploy_stack.py --stack taiga --host deploy@example.invalid --sync-env TAIGA_DB_HOST,TAIGA_DB_NAME,TAIGA_DB_USER,TAIGA_DB_PASSWORD,TAIGA_MEDIA_BUCKET --dry-run
         python3 cloud/scripts/backup_stack.py --stack-dir cloud/personal-blog --dry-run
         python3 cloud/scripts/backup_stack.py --stack-dir cloud/taiga --restore-test --dry-run
@@ -131,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stack: [ "edge", "personal-blog", "taiga" ]
+        stack: [ "edge", "personal-blog", "taiga", "gpu-watch" ]
     steps:
     - uses: actions/checkout@v7
 

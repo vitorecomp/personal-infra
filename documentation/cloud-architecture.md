@@ -45,6 +45,11 @@ flowchart LR
 - **GPU dev machine services** ([`development/`](../development/README.md)): LiteLLM and the DeepSeek Harness run on
   the GPU VM and reach `personal-host` over reverse SSH tunnels (restricted `tunnel` user) bound to **127.0.0.1**
   only: usable from inside the VM or via `ssh -L`, never exposed to the internet.
+- **GPU watch** ([`cloud/gpu-watch`](../cloud/gpu-watch)): compose stack on `personal-host` (`network_mode: host`, no
+  ports) probing those tunnels every 30 s (LiteLLM `/health/liveliness` on :4000, switcher `/api/state` on :3090,
+  no credentials). It notifies the ntfy topic `NTFY_CHANNEL` on **DOWN** (4 failed probes in a row), **UP** and
+  **READY** (vLLM healthy); a model reload while the machine stays up is silent until READY. State in volume
+  `gpu-watch_state`, so restarts neither repeat nor lose a notification. ~17 MiB RAM.
 - **Spare OCI VM** ([`cloud/infra/envs/oci-blog`](../cloud/infra/envs/oci-blog)): Always Free A1 in `sa-saopaulo-1`,
   compartment `vitorecomp`; no capacity yet, a retry loop keeps trying (`oci-blog-retry.service` on the VM, see [vm-provisioning.md](./vm-provisioning.md#oci-capacity-retry-loop-on-the-vm)).
   OCI has a budget alert on any spend.

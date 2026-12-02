@@ -265,6 +265,8 @@ Once `./development/scripts/setup.sh --provider=gcp --status` shows your self-ho
 | **`switcher-tunnel`** *(optional)* | Outbound SSH | `/mnt/data/reverse-tunnel/state/switcher` | Reverse tunnel to personal-host `127.0.0.1:3090` (harness tunnel's host/user). |
 | **`log-shipper`** *(with the tunnels)* | Outbound SSH | `/mnt/data/reverse-tunnel/state/logs` (journal cursor) | Streams the VM's journal (startup script, boot hook, runner, every container, kernel) with tokens/keys redacted to `LOG_SSH_USER@LOG_SSH_HOST` (default `gpulog@TUNNEL_SSH_HOST`, same key as the tunnels). On `personal-host` the append-only `gpulog` user writes `/var/log/gpu-dev/gpu-vm.log` (readable by the `adm` group), rotated hourly with a 50 MiB cap and 14 rotations (`bootstrap_vm.py --tunnel-pubkey-file`). Read it with `ssh ubuntu@personal-host tail -f /var/log/gpu-dev/gpu-vm.log`. |
 
+**Up/down notifications:** [`cloud/gpu-watch`](../cloud/gpu-watch) runs on `personal-host` (not in this stack) and probes these tunnels there (`127.0.0.1:4000` LiteLLM, `127.0.0.1:3090` switcher) every 30 s: it posts to the ntfy topic `NTFY_CHANNEL` when this machine goes **DOWN** (~2 min unreachable), comes **UP**, and when DeepSeek is **READY**.
+
 > **Optional Admin Debugging / Local Port-Forward via IAP:** If you disable reverse tunnels (`ENABLE_REVERSE_TUNNELS=false`) and want temporary local access or log inspection (`/var/log/gpu-mig-bootstrap.log`), inspect the active Regional MIG instance (and whichever zone GCE placed it in) and tunnel over IAP:
 > ```bash
 > eval "$(terraform -chdir=development/infra/gcp output -raw list_instances_command)"

@@ -1,0 +1,65 @@
+name: Deploy the GPU watch (GCP VM)
+# Deploys cloud/gpu-watch to personal-host over SSH: a tiny standard-library Python container that probes
+# the GPU dev machine's reverse tunnels on the VM's loopback and posts DOWN / UP / READY notifications to
+# ntfy. Nothing is built: the VM pulls a pinned python:alpine image and restarts the container.
+# Runs in the "blog-prod" environment, which holds the VM deploy credentials (same `deploy` user as every
+# stack) and the NTFY_CHANNEL secret (cloud/scripts/sync_github_secrets.py). Without that secret the
+# topic already in the VM's .env is kept.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "cloud/gpu-watch/**"
+      - "cloud/scripts/deploy_stack.py"
+      - ".github/workflows/deploy-gpu-watch.yml"
+
+concurrency:
+  group: deploy-gcp-vm # every workflow that deploys to the VM shares this group
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: GPU watch on the VM
+    runs-on: ubuntu-latest
+    environment: blog-prod
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Load deploy key and pin the host key
+      env:
+        DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      run: |
+        set -euo pipefail
+        test -n "$DEPLOY_SSH_KEY" || { echo "::error::DEPLOY_SSH_KEY is not set in environment blog-prod"; exit 1; }
+        test -n "$DEPLOY_KNOWN_HOSTS" || { echo "::error::DEPLOY_KNOWN_HOSTS is not set in environment blog-prod"; exit 1; }
+        install -d -m 700 ~/.ssh
+        printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+        chmod 600 ~/.ssh/known_hosts
+        eval "$(ssh-agent -s)"
+        printf '%s\n' "$DEPLOY_SSH_KEY" | ssh-add - >/dev/null
+        echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+        echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+
+    - name: Deploy gpu-watch
+      env:
+        DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
+        NTFY_CHANNEL: ${{ secrets.NTFY_CHANNEL }}
+      run: |
+        set -euo pipefail
+        sync=()
+        if [ -n "${NTFY_CHANNEL:-}" ]; then
+          sync=(--sync-env NTFY_CHANNEL)
+        else
+          echo "::notice::NTFY_CHANNEL is not set in blog-prod: keeping the topic already in the VM's .env"
+        fi
+        python3 cloud/scripts/deploy_stack.py --stack gpu-watch --init-env "${sync[@]}"
+
+    - name: Stop ssh-agent
+      if: always()
+      run: ssh-agent -k >/dev/null 2>&1 || true
