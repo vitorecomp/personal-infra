@@ -45,7 +45,7 @@ Project management is on Plane Cloud (workspace `PLANE_WORKSPACE_SLUG`). Taiga (
   from GHCR) in a compose stack on `personal-host` (`network_mode: host`, no ports) probing those tunnels every 30 s (LiteLLM `/health/liveliness` on :4000, switcher `/api/state` on :3090,
   no credentials). It notifies the ntfy topic `NTFY_CHANNEL` on **DOWN** (4 failed probes in a row), **UP** and
   **READY** (vLLM healthy); a model reload while the machine stays up is silent until READY. State in volume
-  `gpu-watch_state`, so restarts neither repeat nor lose a notification. ~17 MiB RAM.
+  `gpu-watch_state`, so restarts neither repeat nor lose a notification. ~3 MiB RAM.
 - **Spare OCI VM** ([`cloud/infra/envs/oci-blog`](../cloud/infra/envs/oci-blog)): Always Free A1 in `sa-saopaulo-1`,
   compartment `vitorecomp`; no capacity yet, a retry loop keeps trying (`oci-blog-retry.service` on the VM, see [vm-provisioning.md](./vm-provisioning.md#oci-capacity-retry-loop-on-the-vm)).
   OCI has a budget alert on any spend.
