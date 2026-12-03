@@ -1,10 +1,10 @@
 {
   "name": "gpu-watch",
   "domain": null,
+  "registry": "ghcr.io",
   "health_path": null,
   "required_files": [
     "compose.yml",
-    "gpu_watch.py",
     ".env.example",
     "stack.json"
   ],

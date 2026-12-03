@@ -45,7 +45,7 @@ CLOUD_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = CLOUD_ROOT.parent
 DEFAULT_REMOTE_ROOT = "/opt/stacks"
 REGISTRY_PATTERN = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?$")
-RSYNC_EXCLUDES = (".env", "app/", ".migration/", ".deployed", ".deploy.lock", "compose.local.yml", "repo/")
+RSYNC_EXCLUDES = (".env", "app/", ".migration/", ".deployed", ".deploy.lock", "compose.local.yml", "repo/", "target/")
 PLACEHOLDERS = ("__generate__", "__required__")
 
 

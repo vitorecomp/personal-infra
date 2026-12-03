@@ -1,0 +1,6 @@
+target/
+.env
+*.md
+compose.yml
+stack.json
+.env.example

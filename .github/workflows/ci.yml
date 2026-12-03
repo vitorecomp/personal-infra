@@ -41,7 +41,7 @@ jobs:
 
     - name: Syntax check Python scripts
       run: |
-        python3 -m py_compile workspace/scripts/*.py cloud/scripts/*.py cloud/gpu-watch/*.py
+        python3 -m py_compile workspace/scripts/*.py cloud/scripts/*.py
 
     - name: Verify workspace sync dry-run
       run: |
@@ -72,8 +72,7 @@ jobs:
         BLOG_DOMAIN=blog.example.com python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@example.invalid --dry-run
         BLOG_DOMAIN=blog.example.com STACK_DOMAIN=blog.example.com GHOST_IMAGE=ghcr.io/example/personal-blog@sha256:0000 REGISTRY_USER=ci REGISTRY_TOKEN=ci python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@example.invalid --sync-env GHOST_IMAGE,STACK_DOMAIN --dry-run
         python3 cloud/scripts/deploy_stack.py --stack edge --host deploy@example.invalid --dry-run
-        NTFY_CHANNEL=ci-topic python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@example.invalid --init-env --sync-env NTFY_CHANNEL --dry-run
-        python3 cloud/gpu-watch/gpu_watch.py --dry-run --test-notify && python3 cloud/gpu-watch/gpu_watch.py --once && ! GPU_WATCH_STATE_FILE="$RUNNER_TEMP/none/state.json" python3 cloud/gpu-watch/gpu_watch.py --healthcheck
+        GPU_WATCH_IMAGE=ghcr.io/example/gpu-watch@sha256:0000 NTFY_CHANNEL=ci-topic REGISTRY_USER=ci REGISTRY_TOKEN=ci python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@example.invalid --init-env --sync-env GPU_WATCH_IMAGE,NTFY_CHANNEL --dry-run
         python3 cloud/scripts/backup_stack.py --stack-dir cloud/personal-blog --dry-run
         python3 cloud/scripts/backup_stack.py --stack-dir cloud/personal-blog --restore-test --dry-run
         bash -n cloud/scripts/tf_apply_retry.sh && cloud/scripts/tf_apply_retry.sh --env oci-blog --dry-run
@@ -90,6 +89,34 @@ jobs:
         for f in development/gpu-dev-machine/litellm/entrypoint.sh development/gpu-dev-machine/litellm-db/*.sh; do sh -n "$f" || exit 1; done
         python3 -c 'import importlib.util as u; s = u.spec_from_file_location("b", "cloud/scripts/bootstrap_vm.py"); m = u.module_from_spec(s); s.loader.exec_module(m); open("/tmp/gpu-backup-receive", "w").write(m.GPU_BACKUP_RECEIVER)' && sh -n /tmp/gpu-backup-receive
         BLOG_URL=https://blog.example.com BLOG_ADMIN_EMAIL=ci@example.com BLOG_ADMIN_PASSWORD=ci-pass python3 cloud/scripts/seed_ghost_admin.py --connect-ip 192.0.2.10 --insecure --dry-run
+
+  gpu-watch:
+    name: Lint, test & smoke-run gpu-watch (Rust)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud/gpu-watch
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install the pinned toolchain (rust-toolchain.toml)
+      run: rustup toolchain install
+
+    - name: fmt, clippy, tests
+      run: |
+        cargo fmt --check
+        cargo clippy --locked --all-targets -- -D warnings
+        cargo test --locked
+
+    - name: "Smoke runs (no tunnels on the runner, so --once reports down)"
+      run: |
+        cargo build --locked -q
+        bin=target/debug/gpu-watch
+        $bin --dry-run --test-notify
+        $bin --once | tee "$RUNNER_TEMP/once.json" && grep -q '"state":"down"' "$RUNNER_TEMP/once.json"
+        ! GPU_WATCH_STATE_FILE="$RUNNER_TEMP/none/state.json" $bin --healthcheck
+        ! env -u NTFY_CHANNEL $bin
+        ! $bin --bogus 2>/dev/null
 
   terraform-validate:
     name: Validate Terraform (${{ matrix.root }})

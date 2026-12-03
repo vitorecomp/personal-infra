@@ -26,9 +26,9 @@ Every workflow that deploys to the VM shares the `deploy-gcp-vm` concurrency gro
 
 | Workflow | Purpose |
 | :--- | :--- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Secret & personal-identifier scan (files + full history), Python syntax and `--dry-run` checks, `terraform fmt -check` / `validate` for `gcp-taiga`, `oci-blog`, and `development/infra/gcp`, stack validation (`docker compose config`, `caddy validate`, `bash -n`). |
+| [`ci.yml`](../.github/workflows/ci.yml) | Secret & personal-identifier scan (files + full history), Python syntax and `--dry-run` checks, gpu-watch `cargo fmt`/`clippy`/`test` + smoke runs, `terraform fmt -check` / `validate` for `gcp-taiga`, `oci-blog`, and `development/infra/gcp`, stack validation (`docker compose config`, `caddy validate`, `bash -n`). |
 | [`deploy-blog.yml`](../.github/workflows/deploy-blog.yml) | **build** (runner): checks out `vitorecomp/personal-blog` at the dispatched SHA (default `main`), validates the theme, builds and pushes `ghcr.io/vitorecomp/personal-blog:<sha>`. **deploy** (SSH): `deploy_stack.py --stack edge --sync-env BLOG_DOMAIN,ACME_EMAIL`, then `--stack personal-blog --sync-env GHOST_IMAGE,STACK_DOMAIN` (digest-pinned image + domain into the VM `.env`, `compose pull` with a throwaway login using the job's `GITHUB_TOKEN`, `up --wait`, HTTPS check, Ghost owner check). |
-| [`deploy-gpu-watch.yml`](../.github/workflows/deploy-gpu-watch.yml) | **deploy** (SSH, environment `blog-prod`): `deploy_stack.py --stack gpu-watch --init-env` plus `--sync-env NTFY_CHANNEL` when that secret is set (otherwise the topic already in the VM `.env` is kept); pulls the pinned `python:alpine` image and waits for the container healthcheck. |
+| [`deploy-gpu-watch.yml`](../.github/workflows/deploy-gpu-watch.yml) | **build** (runner): `cargo fmt --check`, `clippy -D warnings`, `cargo test` (toolchain from `rust-toolchain.toml`), builds the static `scratch` image from `cloud/gpu-watch/Dockerfile` and pushes `ghcr.io/vitorecomp/gpu-watch:<sha>`. **deploy** (SSH, environment `blog-prod`): `deploy_stack.py --stack gpu-watch --init-env --sync-env GPU_WATCH_IMAGE[,NTFY_CHANNEL]` (`NTFY_CHANNEL` only when that secret is set, otherwise the topic already in the VM `.env` is kept); pulls with a throwaway login using the job's `GITHUB_TOKEN` and waits for the container healthcheck. |
 | [`deploy-gpu-machine.yml`](../.github/workflows/deploy-gpu-machine.yml) | Runs on the self-hosted runner selected by `vars.GPU_RUNNER` (default `gcp-gpu`) in environment `gpu`: [`deploy_gpu_stack.sh`](../development/scripts/deploy_gpu_stack.sh) waits for Spot GPU VM SSH (`gpu-wait-ssh`), bootstraps Podman + NVIDIA CDI + `/mnt/data` storage if missing, syncs `development/gpu-dev-machine/`, writes `.env` (`0600`) + tunnel SSH key, and runs `podman-compose up -d --build`. |
 | [`update-repo-stats.yml`](../.github/workflows/update-repo-stats.yml) | Weekly refresh of `workspace/documentation/repo_stats.json`. |
 
@@ -66,6 +66,6 @@ private-package storage/transfer quota.
 python3 cloud/scripts/deploy_stack.py --stack edge --host deploy@<vm> --identity-file ~/.ssh/blog_deploy
 # blog: restart on the image already in the VM .env (new images come from the workflow's build job)
 python3 cloud/scripts/deploy_stack.py --stack personal-blog --host deploy@<vm> --identity-file ~/.ssh/blog_deploy --skip-pull
-# GPU watch (NTFY_CHANNEL from the root .env)
+# GPU watch: restarts the image already in the VM .env (new images come from the workflow's build job); NTFY_CHANNEL from the root .env
 python3 cloud/scripts/deploy_stack.py --stack gpu-watch --host deploy@<vm> --identity-file ~/.ssh/blog_deploy --init-env --sync-env NTFY_CHANNEL
 ```

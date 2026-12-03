@@ -1,7 +1,9 @@
 name: Deploy the GPU watch (GCP VM)
-# Deploys cloud/gpu-watch to personal-host over SSH: a tiny standard-library Python container that probes
-# the GPU dev machine's reverse tunnels on the VM's loopback and posts DOWN / UP / READY notifications to
-# ntfy. Nothing is built: the VM pulls a pinned python:alpine image and restarts the container.
+# 1. build: lints, tests and builds the Rust watcher (cloud/gpu-watch) into a static `scratch` image on
+#    the GitHub runner and pushes it to GHCR, so the e2-micro VM never builds anything.
+# 2. deploy: over SSH, writes the digest-pinned GPU_WATCH_IMAGE (and NTFY_CHANNEL) into the VM .env,
+#    pulls the image (throwaway login with this job's GITHUB_TOKEN) and restarts the container, which
+#    probes the GPU dev machine's reverse tunnels and posts DOWN / UP / READY notifications to ntfy.
 # Runs in the "blog-prod" environment, which holds the VM deploy credentials (same `deploy` user as every
 # stack) and the NTFY_CHANNEL secret (cloud/scripts/sync_github_secrets.py). Without that secret the
 # topic already in the VM's .env is kept.
@@ -21,11 +23,59 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  IMAGE_NAME: gpu-watch
+
 jobs:
+  build:
+    name: Build the gpu-watch image (GHCR)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Lint and test (toolchain from rust-toolchain.toml)
+      working-directory: cloud/gpu-watch
+      run: |
+        set -euo pipefail
+        rustup toolchain install
+        cargo fmt --check
+        cargo clippy --locked --all-targets -- -D warnings
+        cargo test --locked
+
+    - name: Build and push
+      id: push
+      env:
+        REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+        printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+        BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --pull -q \
+          --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+          --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+          --label "org.opencontainers.image.description=GPU dev machine ntfy watch (cloud/gpu-watch)" \
+          -t "${repo}:${GITHUB_SHA}" -t "${repo}:latest" cloud/gpu-watch >/dev/null
+        docker run --rm "${repo}:${GITHUB_SHA}" --dry-run --test-notify
+        docker push -q "${repo}:${GITHUB_SHA}" >/dev/null
+        docker push -q "${repo}:latest" >/dev/null
+        image="$(docker inspect --format '{{index .RepoDigests 0}}' "${repo}:${GITHUB_SHA}")"
+        echo "Built gpu-watch@${GITHUB_SHA} -> ${image}"
+        echo "image=${image}" >> "$GITHUB_OUTPUT"
+        docker logout ghcr.io >/dev/null
+
   deploy:
     name: GPU watch on the VM
+    needs: build
     runs-on: ubuntu-latest
     environment: blog-prod
+    permissions:
+      contents: read
+      packages: read # the VM pulls the image with this job's short-lived GITHUB_TOKEN
     steps:
     - uses: actions/checkout@v7
 
@@ -49,16 +99,19 @@ jobs:
       env:
         DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
+        GPU_WATCH_IMAGE: ${{ needs.build.outputs.image }}
         NTFY_CHANNEL: ${{ secrets.NTFY_CHANNEL }}
+        REGISTRY_USER: ${{ github.actor }}
+        REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         set -euo pipefail
-        sync=()
+        keys=GPU_WATCH_IMAGE
         if [ -n "${NTFY_CHANNEL:-}" ]; then
-          sync=(--sync-env NTFY_CHANNEL)
+          keys="${keys},NTFY_CHANNEL"
         else
           echo "::notice::NTFY_CHANNEL is not set in blog-prod: keeping the topic already in the VM's .env"
         fi
-        python3 cloud/scripts/deploy_stack.py --stack gpu-watch --init-env "${sync[@]}"
+        python3 cloud/scripts/deploy_stack.py --stack gpu-watch --init-env --sync-env "$keys"
 
     - name: Stop ssh-agent
       if: always()

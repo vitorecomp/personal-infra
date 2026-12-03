@@ -1,0 +1,5 @@
+# Keep in sync with RUST_VERSION in the Dockerfile (CI lints and tests with this toolchain).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

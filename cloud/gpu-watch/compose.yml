@@ -1,20 +1,21 @@
 # GPU dev machine watch for personal-host: ntfy notifications when the GPU machine goes DOWN, comes UP,
-# and when DeepSeek is READY (gpu_watch.py, standard library only, mounted read-only).
+# and when DeepSeek is READY. A static Rust binary (src/, Dockerfile) built by deploy-gpu-watch.yml on
+# the GitHub runner, pushed to GHCR and pinned by digest in GPU_WATCH_IMAGE; the VM only pulls it.
 #
 # It probes the GPU machine's reverse SSH tunnels on the VM's loopback (127.0.0.1:4000 LiteLLM,
 # 127.0.0.1:3090 switcher), hence `network_mode: host`; it listens on nothing and publishes no port.
-# Deployed by cloud/scripts/deploy_stack.py --stack gpu-watch (deploy-gpu-watch.yml); `.env` (0600)
-# holds the ntfy topic.
+# Deployed by cloud/scripts/deploy_stack.py --stack gpu-watch; `.env` (0600) holds the ntfy topic and
+# the image digest.
 #
 # Rules: every volume has an explicit name; never run `docker compose down -v`.
 name: gpu-watch
 
 services:
   watch:
-    image: python:3.15.2-alpine3.24
+    image: ${GPU_WATCH_IMAGE:?set GPU_WATCH_IMAGE in .env (deploy-gpu-watch.yml writes it)}
     restart: unless-stopped
     network_mode: host
-    command: ["python", "-u", "/app/gpu_watch.py"]
+    init: true # forwards SIGTERM, so `docker stop` does not wait for the kill timeout
     environment:
       NTFY_CHANNEL: ${NTFY_CHANNEL:?set NTFY_CHANNEL in .env}
       NTFY_SERVER: ${NTFY_SERVER:-https://ntfy.sh}
@@ -24,15 +25,14 @@ services:
       GPU_WATCH_UP_AFTER: ${GPU_WATCH_UP_AFTER:-2}
       GPU_WATCH_STATE_FILE: /state/state.json
     volumes:
-      - ./gpu_watch.py:/app/gpu_watch.py:ro
       - state:/state
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 64m
-    pids_limit: 32
+    mem_limit: 32m
+    pids_limit: 16
     healthcheck:
-      test: ["CMD", "python", "/app/gpu_watch.py", "--healthcheck"]
+      test: ["CMD", "/gpu-watch", "--healthcheck"]
       interval: 60s
       timeout: 10s
       retries: 3
