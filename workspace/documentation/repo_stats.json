@@ -9,7 +9,7 @@
     "is_template": false
   },
   "ai-advanced-ocr": {
-    "last_updated": "2026-11-20T21:34:41Z",
+    "last_updated": "2026-12-02T23:51:14Z",
     "link": "https://github.com/vitorecomp/ai-advanced-ocr",
     "ssh_link": "git@github.com:vitorecomp/ai-advanced-ocr.git",
     "is_fork": false,
@@ -369,7 +369,7 @@
     "is_template": false
   },
   "home-drive": {
-    "last_updated": "2026-11-20T21:35:14Z",
+    "last_updated": "2026-12-02T17:36:37Z",
     "link": "https://github.com/vitorecomp/home-drive",
     "ssh_link": "git@github.com:vitorecomp/home-drive.git",
     "is_fork": false,
@@ -387,7 +387,7 @@
     "is_template": false
   },
   "kong-api-client": {
-    "last_updated": "2026-11-25T18:17:32Z",
+    "last_updated": "2026-12-02T15:03:31Z",
     "link": "https://github.com/vitorecomp/kong-api-client",
     "ssh_link": "git@github.com:vitorecomp/kong-api-client.git",
     "is_fork": false,
@@ -648,7 +648,7 @@
     "is_template": false
   },
   "personal-infra": {
-    "last_updated": "2026-11-30T17:46:09Z",
+    "last_updated": "2026-12-02T23:57:06Z",
     "link": "https://github.com/vitorecomp/personal-infra",
     "ssh_link": "git@github.com:vitorecomp/personal-infra.git",
     "is_fork": false,
@@ -657,7 +657,7 @@
     "is_template": false
   },
   "personal-life-manager": {
-    "last_updated": "2026-11-30T01:10:56Z",
+    "last_updated": "2026-12-02T18:39:44Z",
     "link": "https://github.com/vitorecomp/personal-life-manager",
     "ssh_link": "git@github.com:vitorecomp/personal-life-manager.git",
     "is_fork": false,
@@ -680,6 +680,15 @@
     "ssh_link": "git@github.com:vitorecomp/persworks.git",
     "is_fork": false,
     "folder": "",
+    "is_custom": false,
+    "is_template": false
+  },
+  "plane.so.skill": {
+    "last_updated": "2026-12-02T23:57:56Z",
+    "link": "https://github.com/vitorecomp/plane.so.skill",
+    "ssh_link": "git@github.com:vitorecomp/plane.so.skill.git",
+    "is_fork": false,
+    "folder": "opensource",
     "is_custom": false,
     "is_template": false
   },
@@ -810,7 +819,7 @@
     "is_template": false
   },
   "rucene-search": {
-    "last_updated": "2026-12-01T09:59:27Z",
+    "last_updated": "2026-12-01T14:42:35Z",
     "link": "https://github.com/vitorecomp/rucene-search",
     "ssh_link": "git@github.com:vitorecomp/rucene-search.git",
     "is_fork": false,
@@ -819,7 +828,7 @@
     "is_template": false
   },
   "ruscene": {
-    "last_updated": "2026-11-20T21:35:53Z",
+    "last_updated": "2026-12-02T07:56:47Z",
     "link": "https://github.com/vitorecomp/ruscene",
     "ssh_link": "git@github.com:vitorecomp/ruscene.git",
     "is_fork": false,
@@ -882,7 +891,7 @@
     "is_template": false
   },
   "spaceinvasion-autoplayer": {
-    "last_updated": "2026-12-01T09:57:12Z",
+    "last_updated": "2026-12-02T22:03:34Z",
     "link": "https://github.com/vitorecomp/spaceinvasion-autoplayer",
     "ssh_link": "git@github.com:vitorecomp/spaceinvasion-autoplayer.git",
     "is_fork": false,
@@ -999,7 +1008,7 @@
     "is_template": false
   },
   "vitorecomp": {
-    "last_updated": "2026-11-30T17:49:34Z",
+    "last_updated": "2026-12-02T00:44:19Z",
     "link": "https://github.com/vitorecomp/vitorecomp",
     "ssh_link": "git@github.com:vitorecomp/vitorecomp.git",
     "is_fork": false,
