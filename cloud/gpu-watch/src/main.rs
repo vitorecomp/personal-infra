@@ -4,14 +4,17 @@
 //! tunnels end on the loopback. Every GPU_WATCH_INTERVAL seconds it probes, without any credentials:
 //!   LiteLLM   GET http://127.0.0.1:4000/health/liveliness
 //!   switcher  GET http://127.0.0.1:3090/api/state   (vLLM health, effective profile, GPU count)
-//! and derives one phase: down, up (a tunnel answers, vLLM not serving yet) or ready (see `watch`).
-//! Notifications: -> down (high priority), down -> up, -> ready; ready -> up (a model reload while the
+//! and derives one phase: down (no tunnel answers), up (a tunnel answers, DeepSeek not usable yet) or
+//! ready (the gateway answers 200 and vLLM is healthy; see `watch`). Notifications: -> down (high
+//! priority), down -> up, -> ready, and once per UP period that lasts GPU_WATCH_STUCK_AFTER minutes
+//! without becoming ready (high priority, with the reason); ready -> up (a model reload while the
 //! machine stays up) is silent. The confirmed state and any unsent notifications persist in
 //! GPU_WATCH_STATE_FILE; a failed publish is retried on every tick, in order.
 //!
 //! Configuration (environment): NTFY_CHANNEL (topic, required), NTFY_SERVER (default https://ntfy.sh),
 //! NTFY_TOKEN (optional, for a protected topic), GPU_WATCH_GATEWAY_URL, GPU_WATCH_SWITCHER_URL,
-//! GPU_WATCH_INTERVAL (30), GPU_WATCH_DOWN_AFTER (4), GPU_WATCH_UP_AFTER (2), GPU_WATCH_STATE_FILE.
+//! GPU_WATCH_INTERVAL (30), GPU_WATCH_DOWN_AFTER (4), GPU_WATCH_UP_AFTER (2),
+//! GPU_WATCH_STUCK_AFTER (30, minutes), GPU_WATCH_STATE_FILE.
 //! The topic is never logged.
 
 mod watch;
@@ -25,7 +28,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use watch::{Info, Notice, Phase, State};
+use watch::{Info, Limits, Notice, Phase, State};
 
 const DEFAULT_STATE_FILE: &str = "/state/state.json";
 const DEFAULT_GATEWAY_URL: &str = "http://127.0.0.1:4000/health/liveliness";
@@ -379,10 +382,11 @@ fn main() -> ExitCode {
         };
     }
 
-    let (down_after, up_after) = (
-        env_count("GPU_WATCH_DOWN_AFTER", 4),
-        env_count("GPU_WATCH_UP_AFTER", 2),
-    );
+    let limits = Limits {
+        down_after: env_count("GPU_WATCH_DOWN_AFTER", 4),
+        up_after: env_count("GPU_WATCH_UP_AFTER", 2),
+        stuck_after: 60.0 * f64::from(env_count("GPU_WATCH_STUCK_AFTER", 30)),
+    };
     let mut state = if args.dry_run {
         State::default()
     } else {
@@ -390,13 +394,16 @@ fn main() -> ExitCode {
     };
     state.restart();
     log(&format!(
-        "watching (every {interval}s; down after {down_after}, up/ready after {up_after} probes in a row; last state: {})",
+        "watching (every {interval}s; down after {}, up/ready after {} probes in a row; not-ready alert after {}m; last state: {})",
+        limits.down_after,
+        limits.up_after,
+        limits.stuck_after / 60.0,
         state.confirmed.map_or("unknown", Phase::as_str)
     ));
     loop {
         let now = now();
         let (observed, info) = prober.probe();
-        if let Some(t) = state.step(observed, &info, down_after, up_after, now) {
+        if let Some(t) = state.step(observed, &info, limits, now) {
             let from = t.from.map_or("unknown", Phase::as_str);
             log(&format!(
                 "state {from} -> {}{}",

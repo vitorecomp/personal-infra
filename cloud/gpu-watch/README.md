@@ -15,9 +15,13 @@ on the VM's loopback every 30 s, with no credentials:
 
 | State | When | Notification |
 | :--- | :--- | :--- |
-| **down** | neither tunnel answers 200 for 4 probes in a row (~2 min) | `GPU dev machine is DOWN` (high priority), with how long it was up |
-| **up** | a tunnel answers, vLLM not serving yet (2 probes) | `GPU dev machine is UP`, with how long it was down |
-| **ready** | vLLM healthy (2 probes) | `DeepSeek is READY` (time since it came up), or `READY again` after a reload |
+| **down** | no tunnel gets an HTTP answer for 4 probes in a row (~2 min) | `GPU dev machine is DOWN` (high priority), with how long it was up |
+| **up** | a tunnel answers, DeepSeek not usable yet (2 probes) | `GPU dev machine is UP`, with how long it was down and what is missing (vLLM loading, gateway HTTP 500, ...) |
+| **ready** | the LiteLLM gateway answers 200 **and** vLLM is healthy (2 probes) | `DeepSeek is READY` (time since it came up), or `READY again` after a reload |
+| up for 30 min | still not ready (`GPU_WATCH_STUCK_AFTER`) | `DeepSeek is not READY` (high priority, once per UP period), with the reason |
+
+READY needs the gateway too: DeepSeek is only usable through LiteLLM, and on 2026-12-04 vLLM was healthy
+while a dependency break made LiteLLM answer 500 to everything.
 
 A model reload while the machine stays reachable (profile switch, pipeline deploy) is silent until it is
 ready again. The confirmed state and any unsent notifications persist in the `gpu-watch_state` volume:
@@ -64,6 +68,7 @@ ssh deploy@<ip> 'docker exec gpu-watch-watch-1 /gpu-watch --once'               
 ssh deploy@<ip> 'docker exec gpu-watch-watch-1 /gpu-watch --test-notify'          # ntfy test message
 ```
 
-Tuning (optional, in the VM `.env`): `GPU_WATCH_INTERVAL`, `GPU_WATCH_DOWN_AFTER`, `GPU_WATCH_UP_AFTER`;
+Tuning (optional, in the VM `.env`): `GPU_WATCH_INTERVAL`, `GPU_WATCH_DOWN_AFTER`, `GPU_WATCH_UP_AFTER`,
+`GPU_WATCH_STUCK_AFTER` (minutes);
 `NTFY_SERVER` / `NTFY_TOKEN` for a self-hosted or protected ntfy. If `personal-host` itself is down, nothing
 is sent.

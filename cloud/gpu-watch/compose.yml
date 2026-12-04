@@ -23,6 +23,7 @@ services:
       GPU_WATCH_INTERVAL: ${GPU_WATCH_INTERVAL:-30}
       GPU_WATCH_DOWN_AFTER: ${GPU_WATCH_DOWN_AFTER:-4}
       GPU_WATCH_UP_AFTER: ${GPU_WATCH_UP_AFTER:-2}
+      GPU_WATCH_STUCK_AFTER: ${GPU_WATCH_STUCK_AFTER:-30}
       GPU_WATCH_STATE_FILE: /state/state.json
     volumes:
       - state:/state
