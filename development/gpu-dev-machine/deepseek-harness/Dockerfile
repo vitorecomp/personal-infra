@@ -4,11 +4,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DSH_HOME=/dsh-home \
     NODE_ENV=production
 
+# package-lock.json pins dsh's whole dependency tree: the image is rebuilt on each fresh data disk, and its
+# dependencies use version ranges (a new release of one of them must not change what boots).
+COPY package.json package-lock.json /opt/dsh/
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
       bash ca-certificates curl git python3 ripgrep && \
     rm -rf /var/lib/apt/lists/* && \
-    npm install -g "@deepseek-ai/dsh@0.2.2-rc.1" && \
+    npm ci --omit=dev --no-audit --no-fund --prefix /opt/dsh && \
+    ln -s /opt/dsh/node_modules/.bin/dsh /usr/local/bin/dsh && \
     npm cache clean --force && \
     install -d -m 0755 -o node -g node /dsh-home /workspace
 

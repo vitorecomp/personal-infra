@@ -1,0 +1,67 @@
+name: GPU images (build + smoke test)
+# Builds the images the GPU dev machine builds for itself at boot (development/gpu-dev-machine/*/Dockerfile) on a
+# GitHub runner and smoke-tests the ones with language-level dependencies, so a broken build shows up here instead of
+# on the machine (on 2026-12-04 an unpinned opentelemetry-api release made LiteLLM answer 500 to every request).
+# Python/npm dependencies are locked (litellm/constraints.txt, deepseek-harness/package-lock.json); the weekly run
+# catches drift in the base images and Debian packages. Nothing is pushed or deployed.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  push:
+    branches: [ "main" ]
+    paths:
+      - "development/gpu-dev-machine/*/Dockerfile"
+      - "development/gpu-dev-machine/litellm/**"
+      - "development/gpu-dev-machine/litellm-db/**"
+      - "development/gpu-dev-machine/deepseek-harness/**"
+      - "development/gpu-dev-machine/reverse-tunnel/**"
+      - "development/gpu-dev-machine/log-shipper/**"
+      - ".github/workflows/gpu-images.yml"
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "development/gpu-dev-machine/**"
+      - ".github/workflows/gpu-images.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ "litellm", "litellm-db", "deepseek-harness", "reverse-tunnel", "log-shipper" ]
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Build
+      run: docker build --pull -q -t "gpu-dev-${{ matrix.image }}:ci" "development/gpu-dev-machine/${{ matrix.image }}" >/dev/null
+
+    - name: Smoke test LiteLLM (/health/liveliness must answer 200)
+      if: matrix.image == 'litellm'
+      run: |
+        set -euo pipefail
+        printf 'model_list:\n  - model_name: ci\n    litellm_params:\n      model: openai/ci\n      api_base: http://127.0.0.1:9/v1\n      api_key: none\n' > "$RUNNER_TEMP/litellm.yaml"
+        docker run -d --name litellm-ci -p 127.0.0.1:4000:4000 -e LITELLM_MASTER_KEY=sk-ci-placeholder \
+          -v "$RUNNER_TEMP/litellm.yaml:/tmp/ci.yaml:ro" --entrypoint litellm gpu-dev-litellm:ci --config /tmp/ci.yaml --port 4000
+        code=000
+        for _ in $(seq 1 90); do
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/health/liveliness || true)"
+          [ "$code" = 000 ] || break
+          sleep 2
+        done
+        docker logs litellm-ci 2>&1 | tail -n 20
+        test "$code" = 200 || { echo "::error::LiteLLM /health/liveliness answered ${code}"; exit 1; }
+
+    - name: Smoke test the harness (dsh web must print its launch URL)
+      if: matrix.image == 'deepseek-harness'
+      run: |
+        docker run --rm --entrypoint bash gpu-dev-deepseek-harness:ci -c '
+          dsh --version
+          (dsh web --host 127.0.0.1 --port 3081 --no-open > /tmp/web.log 2>&1 &)
+          for _ in $(seq 1 60); do grep -q "token=" /tmp/web.log && exit 0; sleep 1; done
+          tail -n 20 /tmp/web.log; exit 1'

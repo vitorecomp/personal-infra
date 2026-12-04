@@ -1,0 +1,8 @@
+{
+  "name": "gpu-dev-deepseek-harness",
+  "private": true,
+  "description": "Pins the DeepSeek Harness and its whole dependency tree (package-lock.json); installed with npm ci in the Dockerfile.",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.1"
+  }
+}

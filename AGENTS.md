@@ -39,6 +39,7 @@ personal-infra/
 │   ├── deploy-blog.yml                     # Runner builds Ghost -> GHCR; SSH: edge + blog pull/restart on the GCP VM
 │   ├── deploy-gpu-watch.yml                # Runner tests + builds the Rust gpu-watch -> GHCR; SSH (env blog-prod): pull/restart on the GCP VM (+ GPU_WATCH_IMAGE, NTFY_CHANNEL into its .env)
 │   ├── deploy-gpu-machine.yml              # Self-hosted runner (vars.GPU_RUNNER, env gpu): deploys gpu-dev-machine via podman-compose
+│   ├── gpu-images.yml                      # Builds + smoke-tests the images the GPU machine builds at boot (on change, weekly)
 │   └── update-repo-stats.yml               # Scheduled/manual sync of repo_stats.json
 ├── mise.toml                               # Workstation tool pins (terraform)
 ├── cloud/                                  # Cloud infrastructure and deployment automation
@@ -121,6 +122,7 @@ personal-infra/
 - `cloud/gpu-watch` must keep working without credentials: it probes only the unauthenticated LiteLLM liveliness and switcher state endpoints on the VM loopback. Never give it the LiteLLM key, never publish a port for it, and never log the ntfy topic. Its `state.json` keeps one shape across versions (an old state must still load), and its image is built only by `deploy-gpu-watch.yml`.
 - GPU deployment profiles: add or change a profile only in `development/gpu-dev-machine/profiles.json` (vLLM share + image model + vllm-omni flags). The switcher UI may only name a profile from it; `gpu-profile apply` and pipeline deploys share the stack lock (`/mnt/data/gpu-profile/.lock`). Image routes in LiteLLM stay `openai/` models: diffusion settings travel in `extra_body`.
 - LiteLLM's database (`litellm-db`): its data lives only on the GPU VM's data disk plus the daily dumps on personal-host (`gpubackup`, newest 14). A fresh `litellm-db` must restore from there or retry; it must never start empty while the backup host is unreachable (the next daily push would rotate out good dumps). Its password is derived from `LITELLM_MASTER_KEY` in `deploy_gpu_stack.sh`: never add a separate secret for it.
+- Images the GPU machine builds for itself (`development/gpu-dev-machine/*/Dockerfile`) are rebuilt on every fresh data disk, so their language-level dependencies stay locked: `litellm/constraints.txt` (pip `-c`) and `deepseek-harness/package-lock.json` (`npm ci`). Change a pin by regenerating the lock from a verified build (see the file headers); `gpu-images.yml` builds and smoke-tests them. Never add an unpinned `pip install` / `npm install` to those images.
 - GPU VM (`development/infra/gcp/main.tf` startup script): it only brings the machine up and makes the runner operational (health probe, data disk, runner user/packages, NVIDIA driver, runner, and the generic failsafe boot hook). Everything else (Podman/CDI setup, GCS restore + sync, the stack, `log-shipper`) belongs in `development/scripts/deploy_gpu_stack.sh`, so stack or model changes ship through the pipeline and never need `deploy.sh` (a template change replaces the VM).
 
 ### 5. Code Style & Dependencies
