@@ -9,7 +9,7 @@
     "is_template": false
   },
   "ai-advanced-ocr": {
-    "last_updated": "2026-12-02T23:51:14Z",
+    "last_updated": "2026-12-06T05:11:15Z",
     "link": "https://github.com/vitorecomp/ai-advanced-ocr",
     "ssh_link": "git@github.com:vitorecomp/ai-advanced-ocr.git",
     "is_fork": false,
@@ -369,7 +369,7 @@
     "is_template": false
   },
   "home-drive": {
-    "last_updated": "2026-12-02T17:36:37Z",
+    "last_updated": "2026-12-03T15:02:20Z",
     "link": "https://github.com/vitorecomp/home-drive",
     "ssh_link": "git@github.com:vitorecomp/home-drive.git",
     "is_fork": false,
@@ -387,7 +387,7 @@
     "is_template": false
   },
   "kong-api-client": {
-    "last_updated": "2026-12-02T15:03:31Z",
+    "last_updated": "2026-12-03T02:03:23Z",
     "link": "https://github.com/vitorecomp/kong-api-client",
     "ssh_link": "git@github.com:vitorecomp/kong-api-client.git",
     "is_fork": false,
@@ -630,7 +630,7 @@
     "is_template": false
   },
   "performace-com": {
-    "last_updated": "2026-11-20T21:35:33Z",
+    "last_updated": "2026-12-05T00:18:13Z",
     "link": "https://github.com/vitorecomp/performace-com",
     "ssh_link": "git@github.com:vitorecomp/performace-com.git",
     "is_fork": false,
@@ -648,7 +648,7 @@
     "is_template": false
   },
   "personal-infra": {
-    "last_updated": "2026-12-02T23:57:06Z",
+    "last_updated": "2026-12-04T20:14:54Z",
     "link": "https://github.com/vitorecomp/personal-infra",
     "ssh_link": "git@github.com:vitorecomp/personal-infra.git",
     "is_fork": false,
@@ -684,7 +684,7 @@
     "is_template": false
   },
   "plane.so.skill": {
-    "last_updated": "2026-12-02T23:57:56Z",
+    "last_updated": "2026-12-03T06:31:58Z",
     "link": "https://github.com/vitorecomp/plane.so.skill",
     "ssh_link": "git@github.com:vitorecomp/plane.so.skill.git",
     "is_fork": false,
@@ -891,7 +891,7 @@
     "is_template": false
   },
   "spaceinvasion-autoplayer": {
-    "last_updated": "2026-12-02T22:03:34Z",
+    "last_updated": "2026-12-06T05:58:34Z",
     "link": "https://github.com/vitorecomp/spaceinvasion-autoplayer",
     "ssh_link": "git@github.com:vitorecomp/spaceinvasion-autoplayer.git",
     "is_fork": false,
@@ -1008,7 +1008,7 @@
     "is_template": false
   },
   "vitorecomp": {
-    "last_updated": "2026-12-02T00:44:19Z",
+    "last_updated": "2026-12-06T14:54:03Z",
     "link": "https://github.com/vitorecomp/vitorecomp",
     "ssh_link": "git@github.com:vitorecomp/vitorecomp.git",
     "is_fork": false,
