@@ -176,6 +176,7 @@ python3 workspace/scripts/sync_workspace_repos.py --jobs 4
 # Validate whether all git repositories in ~/workspace (or a specific folder) are clean and pushed
 python3 workspace/scripts/validate_repos_pushed.py
 python3 workspace/scripts/validate_repos_pushed.py personal
+python3 workspace/scripts/validate_repos_pushed.py --push --dry-run   # push unpushed branches (no force), list uncommitted repos
 
 # Scan repository & git history for committed keys/secrets and install the pre-commit hook
 python3 workspace/scripts/scan_repo_secrets.py --history

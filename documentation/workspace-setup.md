@@ -72,6 +72,10 @@ python3 workspace/scripts/validate_repos_pushed.py personal
 
 # Fetch remotes first and ignore untracked files
 python3 workspace/scripts/validate_repos_pushed.py --fetch --ignore-untracked
+
+# Push every branch with unpushed commits (never forces) and list repos with uncommitted work
+python3 workspace/scripts/validate_repos_pushed.py --push --dry-run
+python3 workspace/scripts/validate_repos_pushed.py --push
 ```
 
 ### 3.4 Scanning for Committed Keys & Secrets (`scan_repo_secrets.py`)
