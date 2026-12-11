@@ -130,7 +130,7 @@
     "link": "https://github.com/vitorecomp/bencher-website",
     "ssh_link": "git@github.com:vitorecomp/bencher-website.git",
     "is_fork": false,
-    "folder": "portifolio",
+    "folder": "bench",
     "is_custom": false,
     "is_template": false
   },
@@ -634,7 +634,7 @@
     "link": "https://github.com/vitorecomp/performace-com",
     "ssh_link": "git@github.com:vitorecomp/performace-com.git",
     "is_fork": false,
-    "folder": "opensource",
+    "folder": "bench",
     "is_custom": false,
     "is_template": false
   },
