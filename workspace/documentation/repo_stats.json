@@ -9,7 +9,7 @@
     "is_template": false
   },
   "ai-advanced-ocr": {
-    "last_updated": "2026-12-06T05:11:15Z",
+    "last_updated": "2026-12-11T10:12:30Z",
     "link": "https://github.com/vitorecomp/ai-advanced-ocr",
     "ssh_link": "git@github.com:vitorecomp/ai-advanced-ocr.git",
     "is_fork": false,
@@ -279,7 +279,7 @@
     "is_template": false
   },
   "gemini-enterprise-utils": {
-    "last_updated": "2026-11-20T21:35:05Z",
+    "last_updated": "2026-12-11T11:53:20Z",
     "link": "https://github.com/vitorecomp/gemini-enterprise-utils",
     "ssh_link": "git@github.com:vitorecomp/gemini-enterprise-utils.git",
     "is_fork": false,
@@ -387,7 +387,7 @@
     "is_template": false
   },
   "kong-api-client": {
-    "last_updated": "2026-12-03T02:03:23Z",
+    "last_updated": "2026-12-13T22:23:10Z",
     "link": "https://github.com/vitorecomp/kong-api-client",
     "ssh_link": "git@github.com:vitorecomp/kong-api-client.git",
     "is_fork": false,
@@ -603,7 +603,7 @@
     "is_template": false
   },
   "open-judy": {
-    "last_updated": "2026-11-20T21:35:30Z",
+    "last_updated": "2026-12-11T11:54:15Z",
     "link": "https://github.com/vitorecomp/open-judy",
     "ssh_link": "git@github.com:vitorecomp/open-judy.git",
     "is_fork": false,
@@ -630,7 +630,7 @@
     "is_template": false
   },
   "performace-com": {
-    "last_updated": "2026-12-05T00:18:13Z",
+    "last_updated": "2026-12-11T09:38:54Z",
     "link": "https://github.com/vitorecomp/performace-com",
     "ssh_link": "git@github.com:vitorecomp/performace-com.git",
     "is_fork": false,
@@ -648,7 +648,7 @@
     "is_template": false
   },
   "personal-infra": {
-    "last_updated": "2026-12-04T20:14:54Z",
+    "last_updated": "2026-12-11T11:59:02Z",
     "link": "https://github.com/vitorecomp/personal-infra",
     "ssh_link": "git@github.com:vitorecomp/personal-infra.git",
     "is_fork": false,
@@ -828,7 +828,7 @@
     "is_template": false
   },
   "ruscene": {
-    "last_updated": "2026-12-02T07:56:47Z",
+    "last_updated": "2026-12-11T11:58:19Z",
     "link": "https://github.com/vitorecomp/ruscene",
     "ssh_link": "git@github.com:vitorecomp/ruscene.git",
     "is_fork": false,
@@ -855,7 +855,7 @@
     "is_template": false
   },
   "sei-mcp": {
-    "last_updated": "2026-11-20T21:35:56Z",
+    "last_updated": "2026-12-11T11:57:50Z",
     "link": "https://github.com/vitorecomp/sei-mcp",
     "ssh_link": "git@github.com:vitorecomp/sei-mcp.git",
     "is_fork": false,
@@ -891,7 +891,7 @@
     "is_template": false
   },
   "spaceinvasion-autoplayer": {
-    "last_updated": "2026-12-06T05:58:34Z",
+    "last_updated": "2026-12-11T11:55:44Z",
     "link": "https://github.com/vitorecomp/spaceinvasion-autoplayer",
     "ssh_link": "git@github.com:vitorecomp/spaceinvasion-autoplayer.git",
     "is_fork": false,
@@ -1008,7 +1008,7 @@
     "is_template": false
   },
   "vitorecomp": {
-    "last_updated": "2026-12-06T14:54:03Z",
+    "last_updated": "2026-12-13T20:38:05Z",
     "link": "https://github.com/vitorecomp/vitorecomp",
     "ssh_link": "git@github.com:vitorecomp/vitorecomp.git",
     "is_fork": false,
